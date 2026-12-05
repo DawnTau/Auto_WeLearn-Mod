@@ -138,3 +138,31 @@ sudo cp /var/lib/auto-welearn/accounts.json ~/accounts-$(date +%F).json
 3. **任务日志只存内存**，上限 6000 行，进程重启即清空。要长期留档就重定向 journald 或用 `journalctl`。
 4. **没有多用户/权限体系**。这是单用户控制台，多人用请各自部署或加反向代理层鉴权。
 5. **刷时长仍受平台 1800 秒上限约束**，和桌面版一致。
+
+## 自动更新（Windows 服务器）
+
+服务器上挂着计划任务 `WeLearnUpdate`，每 5 分钟跑一次 `C:\auto-welearn\update.ps1`：
+
+1. 查 GitHub 上 `main` 的最新 commit SHA
+2. 和本地 `.deployed-sha` 比对，没变化直接退出（幂等）
+3. **有任务在跑就跳过本轮**，不打断用户
+4. 下载 zip 覆盖代码，保留 `run.bat` / `.venv` / 数据目录
+5. 重启服务并做健康检查
+
+日志在 `C:\auto-welearn-data\update.log`。
+
+服务器上没有装 git —— 用 `codeload` 的 zip 加 `robocopy` 覆盖，省一套工具链。
+
+手动触发一次：
+
+```powershell
+schtasks /run /tn WeLearnUpdate
+```
+
+停用：
+
+```powershell
+schtasks /delete /tn WeLearnUpdate /f
+```
+
+**前提：改动必须先推到 GitHub。** 本地改了不推，服务器拉不到。
