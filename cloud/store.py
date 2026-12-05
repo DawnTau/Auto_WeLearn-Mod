@@ -84,6 +84,8 @@ class AccountStore:
                     "has_password": bool(a.get("password")),
                     # 添加时间：ISO 8601 带时区，老数据没有就留空
                     "created_at": a.get("created_at", ""),
+                    # 添加时是否验证过登录
+                    "verified_at": a.get("verified_at", ""),
                 }
                 for a in self._accounts
             ]
@@ -95,11 +97,13 @@ class AccountStore:
                     return dict(a)
         return None
 
-    def add(self, username: str, password: str, nickname: str = "") -> bool:
+    def add(self, username: str, password: str, nickname: str = "", verified: bool = False) -> bool:
+        """新增账号。verified=True 表示加之前已经验证过能登录，会记下验证时间。"""
         username = (username or "").strip()
         password = (password or "").strip()
         if not username or not password:
             return False
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
         with self._lock:
             if any(a["username"] == username for a in self._accounts):
                 return False
@@ -109,7 +113,8 @@ class AccountStore:
                     "password": password,
                     "nickname": (nickname or "").strip(),
                     # 添加时间：带本地时区偏移，跨时区看也不会错
-                    "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "created_at": now,
+                    "verified_at": now if verified else "",
                 }
             )
             self._save()

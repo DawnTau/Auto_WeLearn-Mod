@@ -58,6 +58,10 @@
   th.date,td.date{white-space:nowrap}
   th{color:var(--mut);font-weight:600;font-size:12px}
   tr.active{background:#f0f7f0}
+  tr.day-head td{background:#fafbfc;color:var(--mut);font-size:12px;padding:7px 6px;cursor:pointer;user-select:none}
+  tr.day-head:hover td{background:#f1f4f7}
+  tr.day-head .caret{display:inline-block;width:14px;color:#9aa3ad}
+  tr.day-head b{font-weight:600;color:var(--txt);margin-right:8px;font-size:13px}
   .tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:#eef1f4;color:var(--mut);white-space:nowrap}
   .tag.running{background:#e3f0fb;color:var(--run)}
   .tag.done{background:#e6f4ea;color:var(--ok)}
@@ -128,7 +132,7 @@
   </section>  <section class="card">
     <h2>添加账号</h2>
     <form id="add-form" class="row">
-      <input id="f-user" placeholder="学号 / 手机号" autocomplete="username" required style="flex:2;min-width:150px">
+      <input id="f-user" placeholder="学号 / 手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
       <input id="f-pass" type="password" placeholder="密码" autocomplete="current-password" required style="flex:2;min-width:150px">
       <input id="f-nick" placeholder="昵称（可选）" style="flex:1;min-width:100px">
       <button type="submit">添加</button>
@@ -248,6 +252,7 @@
     classid: "",
     logOffset: 0,
     poll: null,
+    openDays: new Map(),   // 日期分组的展开状态
   };
 
   // ---------------- 基础 ----------------
@@ -328,31 +333,83 @@
     }
   }
 
+  /** 账号的添加日期键（YYYY-MM-DD），没有就是空串 */
+  function dayKey(a) {
+    const s = a.created_at || "";
+    return s ? s.slice(0, 10) : "";
+  }
+
+  function fmtDay(key) {
+    if (!key) return "日期未知";
+    const parts = key.split("-");
+    const y = parts[0], m = Number(parts[1]), d = Number(parts[2]);
+    const label = `${m}月${d}日`;
+    return String(new Date().getFullYear()) === y ? label : `${y}年${label}`;
+  }
+
+  /** 默认只展开最新一天，其余折叠；用户点过的按用户的选择 */
+  function isDayOpen(key, index) {
+    if (state.openDays.has(key)) return state.openDays.get(key);
+    return index === 0;
+  }
+
   function renderAccounts() {
     const body = $("acc-body");
     if (!state.accounts.length) {
       body.innerHTML = `<tr><td colspan="5" class="muted">还没有账号，先在上面添加</td></tr>`;
       return;
     }
-    body.innerHTML = state.accounts.map((a) => {
-      const st = a.task_status || "idle";
-      const label = { idle: "空闲", running: "运行中", stopping: "停止中", done: "已完成", stopped: "已停止", error: "出错" }[st] || st;
-      const active = state.current === a.username ? "active" : "";
-      return `<tr class="${active}">
-        <td><b>${esc(a.username)}</b></td>
-        <td class="muted">${esc(a.nickname || "-")}</td>
-        <td class="muted date" title="${esc(fmtFull(a.created_at))}">${esc(fmtDate(a.created_at))}</td>
-        <td><span class="tag ${esc(st)}">${esc(label)}</span></td>
-        <td class="ops">
-          <button class="ghost sm" data-act="open" data-u="${esc(a.username)}">操作</button>
-          <button class="ghost sm" data-act="login" data-u="${esc(a.username)}">测登录</button>
-          <button class="danger sm" data-act="del" data-u="${esc(a.username)}">删除</button>
-        </td>
-      </tr>`;
+
+    // 按添加日期分组，新的排前面
+    const groups = [];
+    const idx = new Map();
+    for (const a of state.accounts) {
+      const k = dayKey(a);
+      if (!idx.has(k)) { idx.set(k, groups.length); groups.push([k, []]); }
+      groups[idx.get(k)][1].push(a);
+    }
+    groups.sort((x, y) => (y[0] || "").localeCompare(x[0] || ""));
+
+    body.innerHTML = groups.map(([day, accs], gi) => {
+      const open = isDayOpen(day, gi);
+      const head = `<tr class="day-head" data-day="${esc(day)}" data-open="${open}">
+          <td colspan="5"><span class="caret">${open ? "▾" : "▸"}</span><b>${esc(fmtDay(day))}</b><span class="muted">${accs.length} 个账号</span></td>
+        </tr>`;
+      const rows = accs.map((a) => {
+        const st = a.task_status || "idle";
+        const label = { idle: "空闲", running: "运行中", stopping: "停止中", done: "已完成", stopped: "已停止", error: "出错" }[st] || st;
+        const active = state.current === a.username ? "active" : "";
+        return `<tr class="day-row ${active}" data-day="${esc(day)}"${open ? "" : " hidden"}>
+          <td><b>${esc(a.username)}</b></td>
+          <td class="muted">${esc(a.nickname || "-")}</td>
+          <td class="muted date" title="${esc(fmtFull(a.created_at))}">${esc(fmtDate(a.created_at))}</td>
+          <td><span class="tag ${esc(st)}">${esc(label)}</span></td>
+          <td class="ops">
+            <button class="ghost sm" data-act="open" data-u="${esc(a.username)}">操作</button>
+            <button class="ghost sm" data-act="login" data-u="${esc(a.username)}">测登录</button>
+            <button class="danger sm" data-act="del" data-u="${esc(a.username)}">删除</button>
+          </td>
+        </tr>`;
+      }).join("");
+      return head + rows;
     }).join("");
   }
 
   $("acc-body").addEventListener("click", async (ev) => {
+    // 点日期标题：折叠 / 展开这一天
+    const head = ev.target.closest("tr.day-head");
+    if (head) {
+      const day = head.dataset.day;
+      const open = head.dataset.open !== "true";
+      state.openDays.set(day, open);
+      head.dataset.open = String(open);
+      head.querySelector(".caret").textContent = open ? "▾" : "▸";
+      document.querySelectorAll("tr.day-row").forEach((tr) => {
+        if (tr.dataset.day === day) tr.hidden = !open;
+      });
+      return;
+    }
+
     const btn = ev.target.closest("button[data-act]");
     if (!btn) return;
     const { act, u } = btn.dataset;
@@ -382,23 +439,51 @@
     const password = $("f-pass").value;
     const nickname = $("f-nick").value.trim();
     if (!username || !password) return toast("用户名和密码必填");
+
+    const btn = ev.target.querySelector('button[type="submit"]');
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "校验登录…";
     try {
+      // 后端会先登录校验，登录不上就不入库
       await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
       $("f-user").value = ""; $("f-pass").value = ""; $("f-nick").value = "";
-      toast("已添加");
+      toast("已添加（登录验证通过）", 3000);
       refreshAccounts();
-    } catch (e) { toast(e.message, 3500); }
+    } catch (e) {
+      toast(e.message, 5000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
   });
 
   $("bulk-btn").addEventListener("click", async () => {
     const text = $("bulk").value;
     if (!text.trim()) return toast("先粘贴内容");
+    const btn = $("bulk-btn");
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "逐条校验登录…";
     try {
       const r = await api("/api/accounts/import", { method: "POST", body: JSON.stringify({ text }) });
-      toast(`新增 ${r.added} 个，跳过 ${r.skipped} 个`, 3000);
+      let msg = `新增 ${r.added} 个`;
+      if (r.skipped) msg += `，跳过 ${r.skipped} 个`;
+      const failed = r.failed || [];
+      if (failed.length) msg += `，登录失败 ${failed.length} 个`;
+      toast(msg, 4500);
       if (r.added) $("bulk").value = "";
+      if (failed.length) {
+        const lines = failed.slice(0, 10).map((x) => `${x.username}：${x.reason}`).join("\n");
+        alert("以下账号未添加：\n\n" + lines + (failed.length > 10 ? `\n…还有 ${failed.length - 10} 个` : ""));
+      }
       refreshAccounts();
-    } catch (e) { toast(e.message, 3500); }
+    } catch (e) {
+      toast(e.message, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
   });
 
   // ---------------- 工作区 ----------------

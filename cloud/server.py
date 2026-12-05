@@ -28,6 +28,7 @@ import os
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -150,6 +151,7 @@ class AddAccount(BaseModel):
     username: str
     password: str
     nickname: str = ""
+    verify: bool = True          # 默认先校验登录，登录不上就不入库
 
 
 class ImportBody(BaseModel):
@@ -225,17 +227,87 @@ def list_accounts():
     return {"accounts": items}
 
 
+def _parse_import_lines(text: str) -> List[tuple]:
+    """把批量导入的文本拆成 (username, password, nickname, 原始行)；格式不对的 username 为 None。"""
+    rows = []
+    for raw in (text or "").splitlines():
+        line = raw.strip().lstrip("\ufeff")
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.replace("\t", ",").split(",")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            rows.append((None, None, None, line))
+        else:
+            rows.append((parts[0], parts[1], parts[2] if len(parts) > 2 else "", line))
+    return rows
+
+
 @app.post("/api/accounts", dependencies=[Depends(check_auth)])
 def add_account(body: AddAccount):
-    if not STORE.add(body.username, body.password, body.nickname):
-        raise HTTPException(status_code=400, detail="账号已存在或用户名/密码为空")
-    return {"ok": True}
+    username = (body.username or "").strip()
+    password = (body.password or "").strip()
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="用户名和密码不能为空")
+    if STORE.get(username):
+        raise HTTPException(status_code=400, detail="账号已存在")
+
+    if body.verify:
+        ok, msg, client = runner.login(username, password)
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"登录失败，未添加：{msg}")
+        SESSIONS[username] = client        # 复用这次登录的会话，省一次登录
+
+    if not STORE.add(username, password, body.nickname, verified=body.verify):
+        raise HTTPException(status_code=400, detail="账号已存在或参数为空")
+
+    return {"ok": True, "verified": body.verify}
 
 
 @app.post("/api/accounts/import", dependencies=[Depends(check_auth)])
 def import_accounts(body: ImportBody):
-    added, skipped, err = STORE.import_text(body.text)
-    return {"added": added, "skipped": skipped, "error": err}
+    """批量导入：逐条校验登录，只把能登录的入库。"""
+    rows = _parse_import_lines(body.text)
+    if not rows:
+        return {"added": 0, "skipped": 0, "failed": [], "error": ""}
+
+    bad_format = [r[3] for r in rows if r[0] is None]
+    todo = [(u, p, n) for (u, p, n, _raw) in rows if u]
+
+    added = 0
+    failed: List[dict] = []
+    seen = set()
+
+    def verify_one(item):
+        u, p, n = item
+        if u in seen or STORE.get(u):
+            return (u, "已存在", None)
+        ok, msg, client = runner.login(u, p)
+        if not ok:
+            return (u, f"登录失败：{msg}", None)
+        return (u, None, (client, p, n))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for u, reason, payload in pool.map(verify_one, todo):
+            if u in seen:
+                continue
+            seen.add(u)
+            if reason:
+                failed.append({"username": u, "reason": reason})
+                continue
+            client, p, n = payload
+            if STORE.add(u, p, n, verified=True):
+                SESSIONS[u] = client
+                added += 1
+            else:
+                failed.append({"username": u, "reason": "入库失败"})
+
+    return {
+        "added": added,
+        "skipped": len(bad_format) + len([f for f in failed if f["reason"] == "已存在"]),
+        "failed": [f for f in failed if f["reason"] != "已存在"],
+        "bad_lines": bad_format[:20],
+        "error": "",
+    }
 
 
 @app.patch("/api/accounts/{username}", dependencies=[Depends(check_auth)])
