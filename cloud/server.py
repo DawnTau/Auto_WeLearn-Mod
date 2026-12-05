@@ -415,7 +415,8 @@ def _launch_task(
                     res = runner.run_time(
                         client, p["cid"], p["uid"], p["classid"],
                         chapters=p.get("chapters"), units=p.get("units"),
-                        total_minutes=total_minutes,
+                        total_minutes=p.get("total_minutes", total_minutes),
+                        per_unit_minutes=p.get("per_unit_minutes"),
                         random_range=random_range,
                         concurrency=concurrency,
                         log=task.log, stop=task.stop_token,
@@ -628,9 +629,11 @@ def chat(body: ChatBody):
             continue
 
         chapters: List[dict] = []
-        for leaves in (data.get("leaves_by_unit") or {}).values():
+        for unit_key, leaves in (data.get("leaves_by_unit") or {}).items():
             for ch in (leaves or []):
                 if ch.get("isvisible") != "false":
+                    # 记下所属单元，按单元分配时长时要用
+                    ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
                     chapters.append(ch)
         if not chapters:
             unmatched.append(f"{hint}（没有可刷章节）")
@@ -651,17 +654,43 @@ def chat(body: ChatBody):
 
     if mode == "time":
         requested = plan["duration_minutes"] or 1200
+        scope = plan.get("duration_scope") or "total"
         if not plan["duration_minutes"]:
             notes.append("没说时长，默认按 1200 分钟")
+
         parts = []
         capped_any = False
-        for p in plans:
-            b = assistant.plan_time_budget(requested, len(p["chapters"]))
-            capped_any = capped_any or b["capped"]
-            parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
-        notes.append(f"{len(plans)} 本，每本 {requested} 分钟：" + "；".join(parts))
+
+        if scope == "per_unit":
+            # 每个单元各分 requested 分钟
+            for p in plans:
+                unit_count = len({ch.get("_unit", 0) for ch in p["chapters"]})
+                p["per_unit_minutes"] = requested
+                parts.append(f"《{p['name']}》{unit_count} 个单元 × {requested} 分钟")
+
+        elif scope == "per_course":
+            # 每本书各分 requested 分钟
+            for p in plans:
+                p["total_minutes"] = requested
+                b = assistant.plan_time_budget(requested, len(p["chapters"]))
+                capped_any = capped_any or b["capped"]
+                parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
+
+        else:
+            # 总共 requested 分钟，按章节数比例分给各本
+            total_ch = sum(len(p["chapters"]) for p in plans) or 1
+            for p in plans:
+                alloc = max(1, round(requested * len(p["chapters"]) / total_ch))
+                p["total_minutes"] = alloc
+                b = assistant.plan_time_budget(alloc, len(p["chapters"]))
+                capped_any = capped_any or b["capped"]
+                parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
+
+        scope_label = {"per_unit": "每单元", "per_course": "每本", "total": "总共"}[scope]
+        notes.append(f"{len(plans)} 本，{scope_label} {requested} 分钟：" + "；".join(parts))
         if capped_any:
             notes.append("有课本单节超了平台 1800 秒上限，已自动压缩")
+
         _launch_task(
             username, client, "time", plans,
             total_minutes=requested, random_range=0, concurrency=1,

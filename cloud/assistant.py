@@ -39,7 +39,12 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
   mode              "homework" 刷作业 | "time" 刷时长；用户没说清是作业还是时长时留 null（服务端会默认刷时长 1200 分钟）
   accuracy          作业正确率整数 0-100，没说就 null
-  duration_minutes  刷时长的总分钟数（每本各自这么多），没说就 null
+  duration_minutes  刷时长的分钟数，没说就 null
+  duration_scope    duration_minutes 的含义，必须是这三个之一：
+                    "total"       全部课程加起来这么多（用户说「刷 800 分钟」）
+                    "per_course"  每本书各自这么多（用户说「每本 800 分钟」）
+                    "per_unit"    每个单元各自这么多（用户说「每个单元刷 30 分钟」）
+                    没说就 "total"
   reply             用中文一句话说明你打算做什么，给用户看
 
 示例：
@@ -49,7 +54,10 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 用户可能同时发一张图片（课本封面、课程列表截图、教务系统页面）。图里的课本名同样要抽到 course_hints 里。
 
 用户：给 13800138000 把新视野第三册和视听说都刷 800 分钟
-输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"reply":"两本各刷 800 分钟"}
+输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"duration_scope":"total","reply":"两本一共刷 800 分钟"}
+
+用户：给 13800138000 每个单元刷 30 分钟
+输出：{"action":"run","username":"13800138000","password":null,"course_hints":null,"mode":"time","accuracy":null,"duration_minutes":30,"duration_scope":"per_unit","reply":"每个单元刷 30 分钟"}
 """
 
 
@@ -159,6 +167,8 @@ _NOISE = (
     "刷", "挂", "时长", "作业", "正确率", "准确率", "分钟", "小时", "一个", "一下",
     "停止", "停下", "都", "把", "给", "的", "了", "吧",
     "还有", "以及", "和", "及", "与",
+    # 时长口径的说法，别被当成课本名
+    "每个单元", "每单元", "每本", "每门", "每科", "各本", "各门", "按单元", "单元",
 )
 _NOISE_RE = "|".join(re.escape(w) for w in _NOISE)
 
@@ -238,6 +248,13 @@ def parse_fallback(message: str) -> dict:
     if mode is None and duration:
         mode = "time"      # 只说了「刷 800 分钟」，没提作业，就按刷时长
 
+    # 时长口径：每单元 / 每本 / 总共
+    scope = "total"
+    if re.search(r"每(个)?单元|单元各|按单元", text):
+        scope = "per_unit"
+    elif re.search(r"每(本|门|科|个课)|各(本|门|科)", text):
+        scope = "per_course"
+
     # 课程名
     course_hints = _extract_courses(text, username, password)
 
@@ -261,6 +278,7 @@ def parse_fallback(message: str) -> dict:
         "mode": mode,
         "accuracy": accuracy,
         "duration_minutes": duration,
+        "duration_scope": scope,
         "reply": "",
     })
 
@@ -293,6 +311,7 @@ def _normalize(plan: dict) -> dict:
         "mode": mode,
         "accuracy": _int(plan.get("accuracy"), 0, 100),
         "duration_minutes": _int(plan.get("duration_minutes"), 1, 100000),
+        "duration_scope": (plan.get("duration_scope") if plan.get("duration_scope") in ("total", "per_course", "per_unit") else "total"),
         "reply": str(plan.get("reply") or "").strip(),
     }
 

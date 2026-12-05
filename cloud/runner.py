@@ -179,6 +179,7 @@ def run_time(
     chapters: Optional[List[dict]] = None,
     units: Optional[List[int]] = None,
     total_minutes: int = 1200,
+    per_unit_minutes: Optional[int] = None,
     random_range: int = 0,
     concurrency: int = 1,
     log: Optional[LogFn] = None,
@@ -216,32 +217,46 @@ def run_time(
         log("err", "没有找到可刷的课程")
         return {"way1_succeed": 0, "way1_failed": 0, "way2_succeed": 0, "way2_failed": 0}
 
-    actual_minutes = max(1, int(total_minutes) + random.randint(-random_range, random_range))
-    per_course_seconds = (actual_minutes * 60) // len(all_chapters)
-    capped = per_course_seconds > MAX_SECONDS_PER_COURSE
-    if capped:
-        # 超过平台上限的部分本来就不计时，压掉能省下大量等待
-        per_course_seconds = MAX_SECONDS_PER_COURSE
+    def _cap(secs: int) -> int:
+        return MAX_SECONDS_PER_COURSE if secs > MAX_SECONDS_PER_COURSE else secs
 
-    log("info", f"共 {len(all_chapters)} 个课程，总时长 {actual_minutes} 分钟，"
-                f"每课程 {per_course_seconds} 秒，并发 {concurrency}")
-    if capped:
-        log("info", f"单节超过平台 {MAX_SECONDS_PER_COURSE} 秒上限，已压到 {MAX_SECONDS_PER_COURSE} 秒")
+    # 组装 (章节, 该章节要刷的秒数)
+    if per_unit_minutes:
+        # 按单元分配：每个单元各分 per_unit_minutes，单元内再平分给章节
+        groups: Dict[int, List[dict]] = {}
+        for ch in all_chapters:
+            groups.setdefault(ch.get("_unit", 0), []).append(ch)
+        tasks: List[tuple] = []
+        for unit_key, group in groups.items():
+            secs = _cap(max(1, (int(per_unit_minutes) * 60) // len(group)))
+            tasks.extend((ch, secs) for ch in group)
+        log("info", f"共 {len(all_chapters)} 个章节 / {len(groups)} 个单元，"
+                    f"每单元 {per_unit_minutes} 分钟，并发 {concurrency}")
+        if any(s >= MAX_SECONDS_PER_COURSE for _ch, s in tasks):
+            log("info", f"部分单元单节超过平台 {MAX_SECONDS_PER_COURSE} 秒上限，已压到上限")
+    else:
+        actual_minutes = max(1, int(total_minutes) + random.randint(-random_range, random_range))
+        secs = _cap(max(1, (actual_minutes * 60) // len(all_chapters)))
+        tasks = [(ch, secs) for ch in all_chapters]
+        log("info", f"共 {len(all_chapters)} 个课程，总时长 {actual_minutes} 分钟，"
+                    f"每课程 {secs} 秒，并发 {concurrency}")
+        if (actual_minutes * 60) // len(all_chapters) > MAX_SECONDS_PER_COURSE:
+            log("info", f"单节超过平台 {MAX_SECONDS_PER_COURSE} 秒上限，已压到 {MAX_SECONDS_PER_COURSE} 秒")
 
     ok_count = 0
     fail_count = 0
 
-    def one(ch: dict):
+    def one(ch: dict, secs: int):
         """返回 True=完成 / False=失败 / None=被停止（不计入统计）"""
         if stop.stopped:
             return None
         loc = ch.get("location") or "未知课程"
-        log("run", f"[并发刷时长] {loc} - {per_course_seconds}秒")
+        log("run", f"[并发刷时长] {loc} - {secs}秒")
         try:
             # 把停止标志传下去，让 simulate_time 每秒检查一次，
             # 否则一节 40 分钟的课要等它跑完才响应停止
             done = client.simulate_time(
-                cid, uid, ch["id"], per_course_seconds,
+                cid, uid, ch["id"], secs,
                 should_stop=lambda: stop.stopped,
             )
         except Exception as exc:
@@ -252,11 +267,11 @@ def run_time(
             log("warn", f"[已中断] {loc}")
             return None
 
-        log("ok" if done else "err", f"[{'完成' if done else '失败'}] {loc} - {per_course_seconds}秒")
+        log("ok" if done else "err", f"[{'完成' if done else '失败'}] {loc} - {secs}秒")
         return bool(done)
 
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = [executor.submit(one, ch) for ch in all_chapters]
+        futures = [executor.submit(one, ch, secs) for ch, secs in tasks]
         for future in as_completed(futures):
             if stop.stopped:
                 executor.shutdown(wait=False, cancel_futures=True)
