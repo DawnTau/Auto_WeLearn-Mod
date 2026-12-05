@@ -53,6 +53,13 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 
 用户可能同时发一张图片（课本封面、课程列表截图、教务系统页面）。图里的课本名同样要抽到 course_hints 里。
 
+重要：用户说话会省略和指代。遇到下面这些，结合【会话已知】把没说的字段留 null，由服务端补全：
+  「再刷一次」「继续」        → action 按上次的模式，其余留 null
+  「换成 800 分钟」「改成作业」→ 只填改动的那个字段，其余留 null
+  「那个号」「这个账号」       → username 留 null
+  「那本书」「刚才那本」       → course_hints 留 null
+不要自己编造用户没提过的账号或课本名。
+
 用户：给 13800138000 把新视野第三册和视听说都刷 800 分钟
 输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"duration_scope":"total","reply":"两本一共刷 800 分钟"}
 
@@ -85,15 +92,20 @@ def _loads_loose(text: str) -> dict:
     raise ValueError("模型没有返回 JSON")
 
 
-def parse_with_llm(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None) -> dict:
+def parse_with_llm(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None, context: Optional[str] = None) -> dict:
     """注意：agent2api 这类网关会把 system 消息丢掉，所以指令必须塞进 user。
 
     实测：system 里放暗号模型不认；改成单条 user 后能稳定输出 JSON。
     """
     parts = [SYSTEM_PROMPT]
-    for h in (history or [])[-4:]:
-        who = "用户" if h.get("role") == "user" else "助手"
-        parts.append(f"{who}：{str(h.get('content', ''))[:300]}")
+    if context:
+        parts.append("【会话已知】" + context)
+    hist = (history or [])[-8:]
+    if hist:
+        parts.append("【最近对话】")
+        for h in hist:
+            who = "用户" if h.get("role") == "user" else "助手"
+            parts.append(f"{who}：{str(h.get('content', ''))[:500]}")
     parts.append(f"用户：{message}")
 
     payload = "\n\n".join(parts)
@@ -169,6 +181,9 @@ _NOISE = (
     "还有", "以及", "和", "及", "与",
     # 时长口径的说法，别被当成课本名
     "每个单元", "每单元", "每本", "每门", "每科", "各本", "各门", "按单元", "单元",
+    # 续刷 / 改参数的说法，别当成课本名
+    "改成", "换成", "改为", "换为", "再刷", "再来", "继续", "重刷", "一次",
+    "刚才", "那个", "这个", "那本", "这本", "上次", "照旧",
 )
 _NOISE_RE = "|".join(re.escape(w) for w in _NOISE)
 
@@ -316,14 +331,14 @@ def _normalize(plan: dict) -> dict:
     }
 
 
-def parse(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None) -> Tuple[dict, str]:
+def parse(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None, context: Optional[str] = None) -> Tuple[dict, str]:
     """返回 (plan, 解析器名)。LLM 挂了自动退回规则解析。
 
     带图时必须走 LLM——规则解析读不了图。
     """
     if llm_available():
         try:
-            return parse_with_llm(message, history, image), "llm"
+            return parse_with_llm(message, history, image, context), "llm"
         except Exception as exc:
             # 别静默吞掉，出问题要能在服务日志里看到
             print(f"[assistant] LLM 解析失败，退回规则：{type(exc).__name__}: {exc}", flush=True)

@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -506,7 +507,69 @@ class ChatBody(BaseModel):
     message: str
     history: Optional[List[dict]] = None
     image: Optional[str] = None      # data:image/xxx;base64,...  多模态识别用
+    session_id: Optional[str] = None # 前端会话 id，用来记住这次聊到哪了
 
+
+# 每个会话记住「上次刷的号 / 课本 / 模式 / 参数」，用户省略时自动补全
+CHAT_MEMORY: Dict[str, dict] = {}
+
+
+def _mem(session_id: Optional[str]) -> dict:
+    return CHAT_MEMORY.setdefault(session_id or "default", {})
+
+
+def _mem_context(mem: dict) -> str:
+    bits = []
+    if mem.get("username"):
+        bits.append(f"账号={mem['username']}")
+    if mem.get("courses"):
+        bits.append("课本=" + "、".join(mem["courses"]))
+    if mem.get("mode"):
+        bits.append("模式=" + ("刷时长" if mem["mode"] == "time" else "刷作业"))
+    if mem.get("accuracy") is not None:
+        bits.append(f"正确率={mem['accuracy']}%")
+    if mem.get("duration"):
+        scope_cn = {"total": "总共", "per_course": "每本", "per_unit": "每单元"}.get(mem.get("scope"), "总共")
+        bits.append(f"时长={mem['duration']} 分钟（{scope_cn}）")
+    return "；".join(bits) if bits else "（空）"
+
+
+def _merge_with_memory(plan: dict, mem: dict, message: str = "") -> dict:
+    """用户省略的字段用会话记忆补全。"""
+    if plan["action"] in ("list", "stop"):
+        return plan
+
+    if not plan["username"]:
+        plan["username"] = mem.get("username")
+    if not plan["course_hints"]:
+        plan["course_hints"] = list(mem.get("courses") or [])
+    if not plan["mode"]:
+        plan["mode"] = mem.get("mode")
+    if plan["accuracy"] is None and plan["mode"] == "homework":
+        plan["accuracy"] = mem.get("accuracy")
+    if plan["duration_minutes"] is None and plan["mode"] == "time":
+        plan["duration_minutes"] = mem.get("duration")
+        if plan["duration_minutes"]:
+            plan["duration_scope"] = mem.get("scope") or "total"
+
+    # 模型没听懂，但明显是在延续上一次：改参数、或者直接说「再刷一次」
+    if plan["action"] == "unknown" and mem.get("username") and mem.get("courses"):
+        continuing = (
+            plan["duration_minutes"] is not None
+            or plan["mode"] is not None
+            or plan["accuracy"] is not None
+            or bool(re.search(r"再刷|再来|继续|重刷|一样|同样|按上次|照旧", message or ""))
+        )
+        if continuing:
+            plan["action"] = "run"
+
+    return plan
+
+
+def _remember(mem: dict, **kw) -> None:
+    for k, v in kw.items():
+        if v is not None and v != [] and v != "":
+            mem[k] = v
 
 HELP_TEXT = (
     "没太听懂。可以这样说：\n"
@@ -533,7 +596,9 @@ def chat(body: ChatBody):
         if len(image) > 8_000_000:
             raise HTTPException(status_code=413, detail="图片太大，前端会先压缩，超过 8MB 请重试")
 
-    plan, engine = assistant.parse(body.message, body.history, image)
+    mem = _mem(body.session_id)
+    plan, engine = assistant.parse(body.message, body.history, image, _mem_context(mem))
+    plan = _merge_with_memory(plan, mem, body.message)
     action = plan["action"]
     username = plan["username"]
 
@@ -573,6 +638,7 @@ def chat(body: ChatBody):
     # ---- 加账号 ----
     notes: List[str] = []
     if plan["password"]:
+        _remember(mem, username=username)
         if STORE.add(username, plan["password"]):
             notes.append(f"已添加账号 {username}")
         elif STORE.get(username):
@@ -705,6 +771,18 @@ def chat(body: ChatBody):
 
     if unmatched:
         notes.append("未匹配：" + "、".join(unmatched))
+
+    # 记住这次刷的号、课本、模式、参数，下一轮省略时自动补全
+    _remember(
+        mem,
+        username=username,
+        courses=[p["name"] for p in plans],
+        mode=mode,
+    )
+    if mode == "homework":
+        _remember(mem, accuracy=(plan["accuracy"] if plan["accuracy"] is not None else 100))
+    else:
+        _remember(mem, duration=plan["duration_minutes"], scope=plan.get("duration_scope") or "total")
 
     return _chat_reply("；".join(notes) + "。\n任务已启动，进度看下面日志。", plan, engine,
                        started=True,

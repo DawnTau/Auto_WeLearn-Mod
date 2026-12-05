@@ -1036,7 +1036,7 @@
     $("chat-send").disabled = true;
     const thinking = addMsg("ai", img ? "看图识别中…" : "思考中…");
     try {
-      const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-6) };
+      const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-8), session_id: state.sessionId };
       if (img) payload.image = img;
       const r = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
       thinking.remove();
