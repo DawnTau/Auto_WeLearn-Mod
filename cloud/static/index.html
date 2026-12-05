@@ -37,6 +37,11 @@
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
   .chip{background:#eef1f4;color:var(--txt);font-size:12px;padding:5px 10px;border-radius:99px}
   .chip:hover{background:#e2e6ea}
+  .card-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .chat-btns{display:inline-flex;gap:8px;white-space:nowrap}
+  .card-head h2{margin:0;flex:1}
+  #chat-session{max-width:150px;padding:5px 8px;font-size:12px;border-radius:7px}
+  .card-head .sm{white-space:nowrap}
   .preview{position:relative;display:inline-block;margin-bottom:8px}
   .preview img{max-height:120px;max-width:100%;border-radius:8px;border:1px solid var(--line);display:block}
   .preview button{position:absolute;top:-6px;right:-6px;width:22px;height:22px;padding:0;border-radius:99px;background:#c62828;font-size:14px;line-height:1}  .tip-x{margin-left:auto;background:#e8d9a8;color:#5c4600;padding:4px 10px;font-size:12px;border-radius:6px}
@@ -122,18 +127,26 @@
 
 <main>
   <section class="card" id="chat-card">
-    <h2>AI 助手</h2>
+    <div class="card-head">
+      <h2>AI 助手</h2>
+      <select id="chat-session" title="切换会话"></select>
+      <button id="chat-new" class="ghost sm">新对话</button>
+    </div>
     <div id="chat-log"></div>
     <div id="chat-preview" class="preview" hidden>
       <img id="chat-preview-img" alt="待发送图片">
       <button id="chat-preview-x" title="移除">×</button>
     </div>
     <div class="row">
-      <input id="chat-input" placeholder="一句话，或发一张课本截图" style="flex:1;min-width:160px">
-      <button id="chat-image-btn" class="ghost" title="发图片（也可以直接粘贴）">图片</button>
-      <button id="chat-send">发送</button>
+      <input id="chat-input" placeholder="一句话，或发一张课本截图" style="flex:1;min-width:110px">
+      <span class="chat-btns">
+        <button id="chat-image-btn" class="ghost" title="从相册或文件里选图">图片</button>
+        <button id="chat-camera-btn" class="ghost" title="拍照">拍照</button>
+        <button id="chat-send">发送</button>
+      </span>
     </div>
     <input type="file" id="chat-file" accept="image/*" hidden>
+    <input type="file" id="chat-cam" accept="image/*" capture="environment" hidden>
     <div class="chips">
       <button class="chip" data-t="有哪些账号">有哪些账号</button>
       <button class="chip" data-t="停止 13800138000">停止某账号</button>
@@ -263,6 +276,8 @@
     logOffset: 0,
     poll: null,
     openDays: new Map(),   // 日期分组的展开状态
+    sessions: [],          // AI 会话列表
+    sessionId: null,       // 当前会话 id
   };
 
   // ---------------- 基础 ----------------
@@ -814,9 +829,93 @@
   setInterval(heartbeat, 5000);
   heartbeat();
 
-  // ---------------- AI 助手 ----------------
+  // ---------------- AI 助手（多会话） ----------------
 
-  const chatHistory = [];
+  const CHAT_KEY = "awl_chat_v1";
+  const MAX_SESSIONS = 20;
+
+  const chatHistory = [];      // 当前会话发给模型的上下文
+
+  function loadSessions() {
+    try {
+      const raw = localStorage.getItem(CHAT_KEY);
+      const arr = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(arr) && arr.length) return arr;
+    } catch (e) { /* 坏数据就当没有 */ }
+    return [];
+  }
+
+  function saveSessions() {
+    try {
+      const slim = state.sessions.slice(0, MAX_SESSIONS).map((s) => ({
+        id: s.id,
+        title: s.title,
+        at: s.at,
+        // 图片 base64 太大，不入库；只留标记
+        msgs: s.msgs.map((m) => ({ role: m.role, text: m.text, img: m.img ? "1" : "" })),
+      }));
+      localStorage.setItem(CHAT_KEY, JSON.stringify(slim));
+    } catch (e) {
+      // 配额满了就只留最近 5 个
+      try {
+        const slim = state.sessions.slice(0, 5).map((s) => ({ id: s.id, title: s.title, at: s.at, msgs: [] }));
+        localStorage.setItem(CHAT_KEY, JSON.stringify(slim));
+      } catch (e2) { /* 放弃 */ }
+    }
+  }
+
+  function currentSession() {
+    return state.sessions.find((s) => s.id === state.sessionId) || null;
+  }
+
+  function renderSessions() {
+    const sel = $("chat-session");
+    sel.innerHTML = state.sessions
+      .map((s) => `<option value="${esc(s.id)}">${esc(s.title || "新对话")}</option>`)
+      .join("");
+    if (state.sessionId) sel.value = state.sessionId;
+  }
+
+  function newSession(silent) {
+    const s = { id: "s" + Date.now(), title: "新对话", at: Date.now(), msgs: [] };
+    state.sessions.unshift(s);
+    state.sessionId = s.id;
+    localStorage.setItem("awl_chat_active", s.id);
+    chatHistory.length = 0;
+    $("chat-log").innerHTML = "";
+    saveSessions();
+    renderSessions();
+    if (!silent) $("chat-input").focus();
+    return s;
+  }
+
+  function switchSession(id) {
+    const s = state.sessions.find((x) => x.id === id);
+    if (!s) return;
+    state.sessionId = id;
+    localStorage.setItem("awl_chat_active", id);
+    chatHistory.length = 0;
+    $("chat-log").innerHTML = "";
+
+    for (const m of s.msgs) {
+      if (m.role === "user") {
+        addMsg("user", m.text, false, m.img ? null : null);
+        if (m.img) {
+          const last = $("chat-log").lastElementChild;
+          if (last) {
+            const tip = document.createElement("div");
+            tip.className = "muted";
+            tip.textContent = "（图片未保存，仅本次可见）";
+            last.appendChild(tip);
+          }
+        }
+      } else {
+        addMsg("ai", m.text);
+      }
+      chatHistory.push({ role: m.role, content: m.text || "（图片）" });
+    }
+    renderSessions();
+  }
 
   function addMsg(role, text, isErr, imageData) {
     const el = document.createElement("div");
@@ -884,14 +983,25 @@
     });
   }
 
-  $("chat-image-btn").addEventListener("click", () => $("chat-file").click());
-  $("chat-file").addEventListener("change", async (ev) => {
-    const f = ev.target.files && ev.target.files[0];
-    ev.target.value = "";
+  async function pickImage(input) {
+    const f = input.files && input.files[0];
+    input.value = "";
     if (!f) return;
-    try { setChatImage(await fileToDataUrl(f)); } catch (e) { toast(e.message, 3000); }
-  });
+    if (f.size > 25 * 1024 * 1024) return toast("图片太大（>25MB），换一张", 3500);
+    try {
+      setChatImage(await fileToDataUrl(f));
+    } catch (e) {
+      toast(e.message, 3000);
+    }
+  }
+
+  $("chat-image-btn").addEventListener("click", () => $("chat-file").click());
+  $("chat-camera-btn").addEventListener("click", () => $("chat-cam").click());
+  $("chat-file").addEventListener("change", () => pickImage($("chat-file")));
+  $("chat-cam").addEventListener("change", () => pickImage($("chat-cam")));
   $("chat-preview-x").addEventListener("click", () => setChatImage(null));
+  $("chat-new").addEventListener("click", () => newSession());
+  $("chat-session").addEventListener("change", (ev) => switchSession(ev.target.value));
 
   // 直接 Ctrl+V 粘截图
   $("chat-input").addEventListener("paste", async (ev) => {
@@ -909,7 +1019,18 @@
     const img = chatImage;
     if (!text && !img) return;
 
+    const sess = currentSession();
     addMsg("user", text || "（图片）", false, img);
+    if (sess) {
+      sess.msgs.push({ role: "user", text: text || "（图片）", img: img || "" });
+      if (sess.title === "新对话" && text) {
+        sess.title = text.slice(0, 14) + (text.length > 14 ? "…" : "");
+        renderSessions();
+      }
+      sess.at = Date.now();
+      saveSessions();
+    }
+
     $("chat-input").value = "";
     setChatImage(null);
     $("chat-send").disabled = true;
@@ -917,13 +1038,15 @@
     try {
       const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-6) };
       if (img) payload.image = img;
-      const r = await api("/api/chat", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const r = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
       thinking.remove();
-      addMsg("ai", r.reply || "(无回复)");
-      chatHistory.push({ role: "user", content: text || "（发了图片）" }, { role: "assistant", content: r.reply || "" });
+      const reply = r.reply || "(无回复)";
+      addMsg("ai", reply);
+      chatHistory.push({ role: "user", content: text || "（发了图片）" }, { role: "assistant", content: reply });
+      if (sess) {
+        sess.msgs.push({ role: "ai", text: reply, img: "" });
+        saveSessions();
+      }
       if (r.started) {
         await refreshAccounts();
         if (r.username) await openAccount(r.username);
@@ -931,6 +1054,7 @@
     } catch (e) {
       thinking.remove();
       addMsg("ai", e.message, true);
+      if (sess) { sess.msgs.push({ role: "ai", text: "（出错）" + e.message, img: "" }); saveSessions(); }
     } finally {
       $("chat-send").disabled = false;
       $("chat-input").focus();
@@ -951,6 +1075,20 @@
     });
   });
 
+  // 恢复上次会话
+  (function initSessions() {
+    state.sessions = loadSessions();
+    if (!state.sessions.length) {
+      newSession(true);
+      return;
+    }
+    // 回到上次打开的会话，找不到就用最新的
+    const last = localStorage.getItem("awl_chat_active");
+    const target = state.sessions.find((s) => s.id === last) || state.sessions[0];
+    state.sessionId = target.id;
+    renderSessions();
+    switchSession(target.id);
+  })();
   // ---------------- PWA：安装到桌面 ----------------
   const isStandalone =
     window.matchMedia("(display-mode: standalone)").matches ||
