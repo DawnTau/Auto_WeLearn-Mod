@@ -556,10 +556,25 @@
     for (const [k, v] of Object.entries(d.leaves_by_unit || {})) state.leaves[k] = v;
     try {
       renderTree();
+      selectAllVisible();        // 默认全选，省得每次手点
     } catch (e) {
       // 数据拿到了但渲染炸了，跟「拉取失败」分开报，方便定位
       $("tree").innerHTML = `<div class="muted">渲染失败：${esc(e.message)}</div>`;
     }
+  }
+
+  /** 全选：只勾可见章节；整单元没有可见章节的保持不勾（否则会走整单元兜底空跑） */
+  function selectAllVisible() {
+    $("tree").querySelectorAll(".unit").forEach((unit) => {
+      const leaves = [...unit.querySelectorAll(".leaf-cb")].filter((cb) => {
+        const label = cb.closest(".leaf");
+        return label && !label.classList.contains("hide");
+      });
+      leaves.forEach((cb) => { cb.checked = true; });
+      const unitCb = unit.querySelector(".unit-cb");
+      if (unitCb) unitCb.checked = leaves.length > 0;
+    });
+    updateSelInfo();
   }
 
   $("load-units").addEventListener("click", loadUnits);
@@ -643,13 +658,7 @@
     $("sel-info").textContent = txt;
   }
 
-  $("sel-all").addEventListener("click", () => {
-    $("tree").querySelectorAll(".unit-cb").forEach((cb) => {
-      cb.checked = true;
-      cb.closest(".unit").querySelectorAll(".leaf-cb").forEach((c) => { c.checked = true; });
-    });
-    updateSelInfo();
-  });
+  $("sel-all").addEventListener("click", selectAllVisible);
   $("sel-none").addEventListener("click", () => {
     $("tree").querySelectorAll(".unit-cb").forEach((cb) => { cb.checked = false; });
     $("tree").querySelectorAll(".leaf-cb").forEach((cb) => { cb.checked = false; });
