@@ -43,8 +43,8 @@ pip install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 克隆项目
-git clone https://github.com/jhl337/Auto_WeLearn.git
-cd Auto_WeLearn
+git clone https://github.com/DawnTau/Auto_WeLearn-Mod.git
+cd Auto_WeLearn-Mod
 
 # 安装依赖并运行
 uv sync
@@ -55,8 +55,8 @@ uv run python main.py
 
 ```bash
 # 克隆项目
-git clone https://github.com/jhl337/Auto_WeLearn.git
-cd Auto_WeLearn
+git clone https://github.com/DawnTau/Auto_WeLearn-Mod.git
+cd Auto_WeLearn-Mod
 
 # 创建虚拟环境（推荐）
 python -m venv .venv
