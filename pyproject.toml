@@ -9,6 +9,12 @@ dependencies = [
     "requests>=2.32.5",
 ]
 
+[project.optional-dependencies]
+cloud = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+
 [tool.uv]
 required-environments = [
   "sys_platform == 'win32' and platform_machine == 'AMD64'"

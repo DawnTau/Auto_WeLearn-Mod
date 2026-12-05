@@ -7,7 +7,8 @@ from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QPushButton,
     QListWidget, QListWidgetItem, QLabel, QTextEdit, QMessageBox,
     QComboBox, QSpinBox, QSplitter, QWidget, QProgressBar,
-    QDialogButtonBox, QGridLayout, QTreeWidget, QTreeWidgetItem
+    QDialogButtonBox, QGridLayout, QTreeWidget, QTreeWidgetItem,
+    QScrollArea, QFrame
 )
 from PyQt5.QtGui import QFontDatabase, QColor, QBrush
 from core.api import WeLearnClient
@@ -79,13 +80,17 @@ class AccountDetailDialog(QDialog):
         self.current_units = []
         self.uid = ""
         self.classid = ""
-        # 树勾选联动时的重入守卫
+        # 多课程：cid -> 课程树节点 / 课程单元数据 / 正在拉取的线程
+        self.course_items = {}
+        self.course_data = {}
+        self.units_threads = {}
+        # 树勾选联动、课程勾选联动时的重入守卫
         self._updating_tree = False
-        
+        self._updating_courses = False
+
         # 线程
         self.login_thread = None
         self.course_thread = None
-        self.units_thread = None
         self.study_thread = None  # 刷作业/刷时长通用
         
         self.init_ui()
@@ -117,17 +122,20 @@ class AccountDetailDialog(QDialog):
         left_layout = QVBoxLayout(left_widget)
         left_layout.setContentsMargins(0, 0, 0, 0)
         
-        # 课程列表
-        course_group = QGroupBox("课程列表")
+        # 课程列表（可多选，勾选后才会去拉该课程的单元/章节）
+        course_group = QGroupBox("课程列表（勾选可多选）")
         course_layout = QVBoxLayout(course_group)
-        
+
         self.refresh_courses_btn = QPushButton("刷新课程")
         self.refresh_courses_btn.setEnabled(False)
         self.refresh_courses_btn.clicked.connect(self.refresh_courses)
         course_layout.addWidget(self.refresh_courses_btn)
-        
+
         self.courses_list = QListWidget()
+        self.courses_list.setMinimumHeight(90)
+        self.courses_list.setMaximumHeight(150)
         self.courses_list.itemClicked.connect(self.on_course_selected)
+        self.courses_list.itemChanged.connect(self.on_course_item_changed)
         course_layout.addWidget(self.courses_list)
         
         left_layout.addWidget(course_group)
@@ -138,9 +146,10 @@ class AccountDetailDialog(QDialog):
         
         # 当前选中课程
         course_info_layout = QHBoxLayout()
-        course_info_layout.addWidget(QLabel("目标课程:"))
+        course_info_layout.addWidget(QLabel("已选课程:"))
         self.current_course_label = QLabel("未选择")
         self.current_course_label.setStyleSheet("color: #666; font-style: italic;")
+        self.current_course_label.setWordWrap(True)
         course_info_layout.addWidget(self.current_course_label)
         course_info_layout.addStretch()
         settings_layout.addLayout(course_info_layout)
@@ -167,12 +176,12 @@ class AccountDetailDialog(QDialog):
         select_btn_layout.addStretch()
         unit_group_layout.addLayout(select_btn_layout)
 
-        # 单元 -> 章节 树
+        # 课程 -> 单元 -> 章节 树
         self.unit_tree = QTreeWidget()
-        self.unit_tree.setHeaderLabels(["单元 / 章节", "状态"])
+        self.unit_tree.setHeaderLabels(["课程 / 单元 / 章节", "状态"])
         self.unit_tree.setColumnWidth(0, 260)
-        self.unit_tree.setMinimumHeight(160)
-        self.unit_tree.setMaximumHeight(240)
+        self.unit_tree.setMinimumHeight(220)
+        self.unit_tree.setMaximumHeight(400)
         self.unit_tree.itemChanged.connect(self.on_unit_item_changed)
         unit_group_layout.addWidget(self.unit_tree)
 
@@ -279,7 +288,13 @@ class AccountDetailDialog(QDialog):
         self.progress_bar.setVisible(False)
         left_layout.addWidget(self.progress_bar)
         
-        splitter.addWidget(left_widget)
+        # 左栏内容超过窗口高度时滚动，避免控件被挤压后互相覆盖
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_scroll.setWidget(left_widget)
+        splitter.addWidget(left_scroll)
         
         # 右侧：日志
         right_widget = QWidget()
@@ -366,45 +381,176 @@ class AccountDetailDialog(QDialog):
         self.course_thread.start()
     
     def on_courses_result(self, success: bool, courses: list, message: str):
-        """课程列表结果回调"""
+        """课程列表结果回调（重建为可多选的复选框列表）"""
         self.refresh_courses_btn.setEnabled(True)
         self.refresh_courses_btn.setText("刷新课程")
-        
-        if success:
-            self.courses = courses
+
+        if not success:
+            self.log(f"获取课程失败: {message}")
+            QMessageBox.warning(self, "失败", message)
+            return
+
+        self.courses = courses
+        # 重建列表时屏蔽 itemChanged，避免 setCheckState 触发加载
+        self._updating_courses = True
+        try:
             self.courses_list.clear()
+            self.unit_tree.clear()
+            self.course_items.clear()
+            self.course_data.clear()
             for course in courses:
                 item = QListWidgetItem(f"{course['name']} (进度: {course['per']}%)")
                 item.setData(Qt.ItemDataRole.UserRole, course)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                # 默认不勾选：勾哪门才去拉哪门的单元/章节
+                item.setCheckState(Qt.CheckState.Unchecked)
                 self.courses_list.addItem(item)
-            self.log(f"获取到 {len(courses)} 门课程")
-        else:
-            self.log(f"获取课程失败: {message}")
-            QMessageBox.warning(self, "失败", message)
-    
+        finally:
+            self._updating_courses = False
+
+        self.log(f"获取到 {len(courses)} 门课程，勾选要刷的课程（可多选）")
+        self.update_selection_summary()
+
     def on_course_selected(self, item: QListWidgetItem):
-        """选择课程"""
+        """单击课程：只用于查看，真正加入执行范围的是复选框"""
         course = item.data(Qt.ItemDataRole.UserRole)
-        self.current_course = course
-        self.current_course_label.setText(course['name'])
-        self.log(f"选择课程: {course['name']}")
-        
-        # 获取单元信息
-        self.get_units()
-    
-    def get_units(self):
-        """获取单元信息（含每个单元的章节）"""
-        if not self.current_course:
+        if course:
+            self.current_course = course
+            self.log(f"查看课程: {course['name']}（勾选复选框才会加入执行）")
+
+    def on_course_item_changed(self, item: QListWidgetItem):
+        """课程复选框变化：勾选则懒加载章节，取消则移除该课程节点"""
+        if self._updating_courses:
+            return
+        course = item.data(Qt.ItemDataRole.UserRole)
+        if not course:
             return
 
-        self.unit_tree.clear()
+        if item.checkState() == Qt.CheckState.Checked:
+            self.load_course_units(course)
+        else:
+            self.remove_course_node(course.get('cid'))
+
+    def load_course_units(self, course):
+        """为勾选的课程建树节点，并后台拉取它的单元与章节"""
+        cid = course.get('cid')
+        if not cid or cid in self.course_items:
+            return
+
+        node = QTreeWidgetItem([course.get('name') or cid, "加载中..."])
+        node.setData(
+            0, Qt.ItemDataRole.UserRole, {"kind": "course", "course": course}
+        )
+        self._updating_tree = True
+        try:
+            node.setFlags(node.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            node.setCheckState(0, Qt.CheckState.Checked)
+            self.unit_tree.addTopLevelItem(node)
+            node.setExpanded(True)
+        finally:
+            self._updating_tree = False
+
+        self.course_items[cid] = node
         self.selection_label.setText("正在加载章节...")
         self.start_btn.setEnabled(False)
-        self.log("正在获取单元信息...")
+        self.log(f"正在获取《{course.get('name')}》的单元信息...")
 
-        self.units_thread = UnitsThread(self.client, self.current_course['cid'])
-        self.units_thread.units_result.connect(self.on_units_result)
-        self.units_thread.start()
+        thread = UnitsThread(self.client, cid)
+        thread.units_result.connect(
+            lambda ok, data, msg, c=cid: self.on_course_units_result(c, ok, data, msg)
+        )
+        self.units_threads[cid] = thread
+        thread.start()
+
+    def remove_course_node(self, cid):
+        """取消勾选课程：移除节点，迟到的加载结果会被丢弃"""
+        node = self.course_items.pop(cid, None)
+        self.course_data.pop(cid, None)
+        self.units_threads.pop(cid, None)
+        if node is not None:
+            index = self.unit_tree.indexOfTopLevelItem(node)
+            if index >= 0:
+                self.unit_tree.takeTopLevelItem(index)
+        self.update_selection_summary()
+
+    def on_course_units_result(
+        self, cid, success: bool, units_data: list, message: str
+    ):
+        """某门课程的单元信息结果回调"""
+        self.units_threads.pop(cid, None)
+        node = self.course_items.get(cid)
+        if node is None:
+            return  # 课程已被取消勾选或列表已刷新
+
+        course_name = (node.data(0, Qt.ItemDataRole.UserRole) or {}).get(
+            "course", {}
+        ).get("name") or cid
+
+        if not (success and units_data):
+            node.setText(1, "加载失败")
+            node.setForeground(1, QBrush(QColor("#c62828")))
+            hint = QTreeWidgetItem(
+                [f"（{message or '单元获取失败'}，取消勾选后重新勾选可重试）", ""]
+            )
+            hint.setFlags(Qt.ItemFlag.NoItemFlags)
+            hint.setForeground(0, QBrush(QColor("#c62828")))
+            self._updating_tree = True
+            try:
+                node.addChild(hint)
+            finally:
+                self._updating_tree = False
+            self.log(f"《{course_name}》获取单元失败: {message}")
+            self.update_selection_summary()
+            return
+
+        data = units_data[0]
+        units = data.get('units') or []
+        leaves_by_unit = data.get('leaves_by_unit') or {}
+        self.course_data[cid] = {
+            "uid": data.get('uid') or "",
+            "classid": data.get('classid') or "",
+            "units": units,
+            "leaves_by_unit": leaves_by_unit,
+        }
+
+        self._updating_tree = True
+        try:
+            node.takeChildren()
+            for i, unit in enumerate(units):
+                unit_name = (
+                    unit.get('name') or unit.get('unitname') or f'单元 {i+1}'
+                )
+                unit_node = QTreeWidgetItem([f"单元 {i+1}: {unit_name}", ""])
+                unit_node.setFlags(
+                    unit_node.flags() | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                unit_node.setCheckState(0, Qt.CheckState.Checked)  # 默认全选
+                unit_node.setData(
+                    0, Qt.ItemDataRole.UserRole,
+                    {"kind": "unit", "unit_index": i},
+                )
+                node.addChild(unit_node)
+
+                leaves = leaves_by_unit.get(i)
+                if leaves is None:
+                    hint = QTreeWidgetItem(
+                        ["（章节获取失败，执行时按整单元重新拉取）", ""]
+                    )
+                    hint.setFlags(Qt.ItemFlag.NoItemFlags)
+                    hint.setForeground(0, QBrush(QColor("#c62828")))
+                    unit_node.addChild(hint)
+                    continue
+
+                for chapter in leaves:
+                    self._add_chapter_item(unit_node, chapter)
+        finally:
+            self._updating_tree = False
+
+        total = sum(len(v or []) for v in leaves_by_unit.values())
+        node.setText(1, f"{len(units)} 单元 / {total} 章节")
+        self.log(f"《{course_name}》获取到 {len(units)} 个单元、{total} 个章节")
+        self.start_btn.setEnabled(True)
+        self.update_selection_summary()
 
     def _add_chapter_item(self, parent, chapter):
         """把一个章节作为子项挂到单元下"""
@@ -434,103 +580,57 @@ class AccountDetailDialog(QDialog):
 
         parent.addChild(item)
 
-    def on_units_result(self, success: bool, units_data: list, message: str):
-        """单元信息结果回调"""
-        self.unit_tree.clear()
-
-        if success and units_data:
-            data = units_data[0]
-            self.uid = data['uid']
-            self.classid = data['classid']
-            self.current_units = data['units']
-            leaves_by_unit = data.get('leaves_by_unit') or {}
-
-            self._updating_tree = True
-            try:
-                for i, unit in enumerate(self.current_units):
-                    unit_name = unit.get('name') or unit.get('unitname') or f'单元 {i+1}'
-                    parent = QTreeWidgetItem([f"单元 {i+1}: {unit_name}", ""])
-                    parent.setFlags(parent.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                    parent.setCheckState(0, Qt.CheckState.Checked)  # 默认全选
-                    parent.setData(0, Qt.ItemDataRole.UserRole, i)  # 存储单元索引
-                    self.unit_tree.addTopLevelItem(parent)
-
-                    leaves = leaves_by_unit.get(i)
-                    if leaves is None:
-                        hint = QTreeWidgetItem(["  （章节获取失败，执行时按整单元重新拉取）", ""])
-                        hint.setFlags(Qt.ItemFlag.NoItemFlags)
-                        hint.setForeground(0, QBrush(QColor("#c62828")))
-                        parent.addChild(hint)
-                        continue
-
-                    for chapter in leaves:
-                        self._add_chapter_item(parent, chapter)
-            finally:
-                self._updating_tree = False
-
-            if self.unit_tree.topLevelItemCount():
-                self.unit_tree.topLevelItem(0).setExpanded(True)
-
-            self.start_btn.setEnabled(True)
-            total = sum(len(v or []) for v in leaves_by_unit.values())
-            self.log(f"获取到 {len(self.current_units)} 个单元、{total} 个章节")
-        else:
-            self.log(f"获取单元失败: {message}")
-
-        self.update_selection_summary()
-
     def on_unit_item_changed(self, item, column):
-        """勾选联动：父项 -> 子项，子项 -> 父项"""
+        """勾选联动：向下递归应用到子孙，向上递归回填三态"""
         if self._updating_tree:
             return
 
         self._updating_tree = True
         try:
-            if item.childCount():
-                state = item.checkState(0)
-                if state != Qt.CheckState.PartiallyChecked:
-                    for i in range(item.childCount()):
-                        child = item.child(i)
-                        if child.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                            child.setCheckState(0, state)
-            else:
-                self._sync_parent_state(item.parent())
+            state = item.checkState(0)
+            if state != Qt.CheckState.PartiallyChecked:
+                self._apply_state(item, state)
+            self._sync_up(item.parent())
         finally:
             self._updating_tree = False
 
         self.update_selection_summary()
 
-    def _sync_parent_state(self, parent):
-        """根据子项勾选情况回填父项三态"""
-        if parent is None:
-            return
-
-        states = []
-        for i in range(parent.childCount()):
-            child = parent.child(i)
+    def _apply_state(self, item, state):
+        """把勾选状态向下递归应用到所有可勾选子孙"""
+        for i in range(item.childCount()):
+            child = item.child(i)
             if child.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                states.append(child.checkState(0))
+                child.setCheckState(0, state)
+                self._apply_state(child, state)
 
-        if not states:
-            return
-        if all(s == Qt.CheckState.Checked for s in states):
-            parent.setCheckState(0, Qt.CheckState.Checked)
-        elif all(s == Qt.CheckState.Unchecked for s in states):
-            parent.setCheckState(0, Qt.CheckState.Unchecked)
-        else:
-            parent.setCheckState(0, Qt.CheckState.PartiallyChecked)
+    def _sync_up(self, parent):
+        """根据子项勾选情况逐级向上回填三态（章节 -> 单元 -> 课程）"""
+        while parent is not None:
+            states = []
+            for i in range(parent.childCount()):
+                child = parent.child(i)
+                if child.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                    states.append(child.checkState(0))
+
+            if not states:
+                return
+            if all(s == Qt.CheckState.Checked for s in states):
+                parent.setCheckState(0, Qt.CheckState.Checked)
+            elif all(s == Qt.CheckState.Unchecked for s in states):
+                parent.setCheckState(0, Qt.CheckState.Unchecked)
+            else:
+                parent.setCheckState(0, Qt.CheckState.PartiallyChecked)
+            parent = parent.parent()
 
     def _set_all_state(self, state):
         """整棵树批量设置勾选状态（不触发联动递归）"""
         self._updating_tree = True
         try:
             for i in range(self.unit_tree.topLevelItemCount()):
-                parent = self.unit_tree.topLevelItem(i)
-                parent.setCheckState(0, state)
-                for j in range(parent.childCount()):
-                    child = parent.child(j)
-                    if child.flags() & Qt.ItemFlag.ItemIsUserCheckable:
-                        child.setCheckState(0, state)
+                course_node = self.unit_tree.topLevelItem(i)
+                course_node.setCheckState(0, state)
+                self._apply_state(course_node, state)
         finally:
             self._updating_tree = False
         self.update_selection_summary()
@@ -551,45 +651,93 @@ class AccountDetailDialog(QDialog):
         """折叠全部单元"""
         self.unit_tree.collapseAll()
 
-    def collect_selected_chapters(self):
-        """返回 (勾选的章节 dict 列表, 需按整单元处理的单元索引列表)"""
-        chapters, fallback_units = [], []
+    def collect_course_plans(self):
+        """收集多课程执行计划
+
+        返回 [{course, course_name, cid, uid, classid,
+               chapters, fallback_units, load_failed}]
+        - 只包含树里勾选（含半选）的课程
+        - 单元勾选但没有任何可勾选章节项（章节拉取失败）时进 fallback_units
+        """
+        plans = []
 
         for i in range(self.unit_tree.topLevelItemCount()):
-            parent = self.unit_tree.topLevelItem(i)
-            unit_index = parent.data(0, Qt.ItemDataRole.UserRole)
-            if parent.checkState(0) == Qt.CheckState.Unchecked:
+            course_node = self.unit_tree.topLevelItem(i)
+            payload = course_node.data(0, Qt.ItemDataRole.UserRole) or {}
+            if payload.get("kind") != "course":
+                continue
+            if course_node.checkState(0) == Qt.CheckState.Unchecked:
                 continue
 
-            picked = []
-            for j in range(parent.childCount()):
-                child = parent.child(j)
-                if not (child.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+            course = payload.get("course") or {}
+            cid = course.get('cid')
+            info = self.course_data.get(cid) or {}
+            chapters, fallback_units = [], []
+
+            for j in range(course_node.childCount()):
+                unit_node = course_node.child(j)
+                unit_payload = unit_node.data(0, Qt.ItemDataRole.UserRole) or {}
+                if unit_payload.get("kind") != "unit":
                     continue
-                if child.checkState(0) == Qt.CheckState.Checked:
-                    leaf = child.data(0, Qt.ItemDataRole.UserRole)
-                    if leaf:
-                        picked.append(leaf)
+                if unit_node.checkState(0) == Qt.CheckState.Unchecked:
+                    continue
+                unit_index = unit_payload.get("unit_index")
 
-            if picked:
-                chapters.extend(picked)
-            else:
-                # 父项勾着但没有可用的章节项（例如章节拉取失败）：按整单元处理
-                fallback_units.append(unit_index)
+                picked = []
+                for k in range(unit_node.childCount()):
+                    child = unit_node.child(k)
+                    if not (child.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                        continue
+                    if child.checkState(0) == Qt.CheckState.Checked:
+                        leaf = child.data(0, Qt.ItemDataRole.UserRole)
+                        if leaf:
+                            picked.append(leaf)
 
-        return chapters, fallback_units
+                if picked:
+                    chapters.extend(picked)
+                elif unit_index is not None:
+                    # 单元勾着但没有可用章节项（例如章节拉取失败）：按整单元处理
+                    fallback_units.append(unit_index)
+
+            plans.append({
+                "course": course,
+                "course_name": course.get('name') or cid,
+                "cid": cid,
+                "uid": info.get("uid") or "",
+                "classid": info.get("classid") or "",
+                "chapters": chapters,
+                "fallback_units": fallback_units,
+                "load_failed": not info,
+            })
+
+        return plans
 
     def update_selection_summary(self):
-        """刷新「已选 N 个章节」摘要"""
-        chapters, fallback_units = self.collect_selected_chapters()
+        """刷新「已选 N 门课程 / M 个章节」摘要"""
+        plans = self.collect_course_plans()
+        chapters = [ch for p in plans for ch in p["chapters"]]
         visible = [ch for ch in chapters if ch.get('isvisible') != 'false']
+        fallback = sum(len(p["fallback_units"]) for p in plans)
+        failed = sum(1 for p in plans if p["load_failed"])
 
-        text = f"已选 {len(visible)} 个章节"
+        text = f"已选 {len(plans)} 门课程 / {len(visible)} 个章节"
         if len(chapters) != len(visible):
             text += f"（另有 {len(chapters) - len(visible)} 个不可见将跳过）"
-        if fallback_units:
-            text += f"，{len(fallback_units)} 个单元按整单元处理"
+        if fallback:
+            text += f"，{fallback} 个单元按整单元处理"
+        if failed:
+            text += f"，{failed} 门课程章节加载失败"
         self.selection_label.setText(text)
+
+        names = [p["course_name"] for p in plans]
+        if not names:
+            self.current_course_label.setText("未选择")
+        elif len(names) <= 3:
+            self.current_course_label.setText("、".join(names))
+        else:
+            self.current_course_label.setText(
+                "、".join(names[:3]) + f" 等 {len(names)} 门"
+            )
     
     def on_mode_changed(self, mode: str):
         """模式切换"""
@@ -625,22 +773,30 @@ class AccountDetailDialog(QDialog):
         return self.random_accuracy_range
 
     def start_study(self):
-        """开始任务"""
-        if not self.current_course:
-            QMessageBox.warning(self, "警告", "请先选择课程")
+        """开始任务（可同时作用于多门课程）"""
+        plans = self.collect_course_plans()
+        if not plans:
+            QMessageBox.warning(self, "警告", "请先在课程列表勾选至少一门课程")
             return
-        
-        # 获取选中的章节；章节缺失的单元退回按整单元处理
-        chapters, units_to_process = self.collect_selected_chapters()
 
-        if not chapters and not units_to_process:
+        failed = [p for p in plans if p["load_failed"]]
+        if failed:
+            names = "、".join(p["course_name"] for p in failed)
+            QMessageBox.warning(
+                self, "章节未加载",
+                f"以下课程的单元/章节还没加载成功，请取消勾选后重新勾选再试：\n{names}",
+            )
+            return
+
+        total_chapters = sum(len(p["chapters"]) for p in plans)
+        total_fallback = sum(len(p["fallback_units"]) for p in plans)
+        if total_chapters == 0 and total_fallback == 0:
             QMessageBox.warning(self, "警告", "请至少勾选一个章节或单元")
             return
 
-        selected_chapters = chapters if chapters else None
-        scope_desc = f"{len(chapters)} 个章节"
-        if units_to_process:
-            scope_desc += f" + {len(units_to_process)} 个整单元"
+        scope_desc = f"{len(plans)} 门课程 / {total_chapters} 个章节"
+        if total_fallback:
+            scope_desc += f" + {total_fallback} 个整单元"
 
         mode = self.mode_combo.currentText()
 
@@ -656,13 +812,10 @@ class AccountDetailDialog(QDialog):
 
             self.study_thread = StudyThread(
                 self.client,
-                self.current_course['cid'],
-                self.uid,
-                self.classid,
-                units_to_process,  # 整单元兜底
+                None, None, None, [],  # 单课程参数不再使用，由 course_plans 接管
                 accuracy_config,
-                self.current_units,
-                selected_chapters=selected_chapters
+                [],
+                course_plans=plans,
             )
         else:
             total_minutes = self.time_spin.value()
@@ -673,17 +826,14 @@ class AccountDetailDialog(QDialog):
 
             self.study_thread = TimeStudyThread(
                 self.client,
-                self.current_course['cid'],
-                self.uid,
-                self.classid,
-                units_to_process,  # 整单元兜底
-                total_minutes,     # 总分钟数
+                None, None, None, [],  # 单课程参数不再使用，由 course_plans 接管
+                total_minutes,     # 总分钟数（所有课程所有选中章节平分）
                 random_range,      # 随机扰动分钟数
-                self.current_units,
+                [],
                 max_concurrent=concurrent,
-                selected_chapters=selected_chapters
+                course_plans=plans,
             )
-        
+
         self.study_thread.progress_update.connect(self.on_progress_update)
         self.study_thread.study_finished.connect(self.on_study_finished)
         self.study_thread.start()
@@ -726,7 +876,14 @@ class AccountDetailDialog(QDialog):
     
     def closeEvent(self, event):
         """关闭窗口时清理线程"""
-        # 先发送停止信号
+        # 先停掉还在拉章节的线程
+        for thread in list(self.units_threads.values()):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(1000)
+        self.units_threads.clear()
+
+        # 再发送停止信号
         if self.study_thread:
             if hasattr(self.study_thread, 'stop'):
                 self.study_thread.stop()

@@ -12,9 +12,13 @@ from ui.workers import StudyThread, TimeStudyThread
 class FakeClient:
     def __init__(self):
         self.calls = []
+        self.leaves_calls = []
+        self.submitted = []
+        self.timed = []
 
     def get_sco_leaves(self, cid, uid, classid, unit_idx):
         self.calls.append(("get_sco_leaves", unit_idx))
+        self.leaves_calls.append((cid, uid, classid, unit_idx))
         return True, [{
             "id": f"UNIT{unit_idx}-SCO1",
             "isvisible": "true",
@@ -24,10 +28,12 @@ class FakeClient:
 
     def submit_course_progress(self, cid, uid, classid, scoid, accuracy):
         self.calls.append(("submit", scoid, accuracy))
+        self.submitted.append((cid, uid, scoid, accuracy))
         return 1, 0, 1, 0
 
     def simulate_time(self, cid, uid, scoid, learning_time):
         self.calls.append(("time", scoid, learning_time))
+        self.timed.append((cid, uid, scoid, learning_time))
         return True
 
 
@@ -117,6 +123,123 @@ class SelectedChaptersTests(unittest.TestCase):
         )
         timed = sorted(c[1] for c in client.calls if c[0] == "time")
         self.assertEqual(timed, ["UNIT0-SCO1", "UNIT1-SCO1"])
+
+
+def plan(cid, uid, classid, chapters, fallback_units=None, name=None):
+    return {
+        "course": {"cid": cid, "name": name or cid},
+        "course_name": name or cid,
+        "cid": cid,
+        "uid": uid,
+        "classid": classid,
+        "chapters": chapters,
+        "fallback_units": fallback_units or [],
+        "load_failed": False,
+    }
+
+
+class MultiCoursePlanTests(unittest.TestCase):
+    """多课程计划：每门课用自己的 cid/uid/classid 执行"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_study_thread_runs_each_course_with_its_own_ids(self):
+        client = FakeClient()
+        plans = [
+            plan("c1", "u1", "k1", [chapter("A1"), chapter("A2")], name="课程一"),
+            plan("c2", "u2", "k2", [chapter("B1")], name="课程二"),
+        ]
+        thread = StudyThread(
+            client, None, None, None, [], 90, [],
+            course_plans=plans,
+        )
+        results = []
+        thread.study_finished.connect(results.append)
+
+        thread.run()
+
+        self.assertEqual(
+            [(c[0], c[1], c[2]) for c in client.submitted],
+            [("c1", "u1", "A1"), ("c1", "u1", "A2"), ("c2", "u2", "B1")],
+        )
+        self.assertEqual(results[0]["way1_succeed"], 3)
+        # 计划里没有 fallback，不应按单元拉取
+        self.assertEqual(client.leaves_calls, [])
+
+    def test_study_thread_fallback_units_use_the_plan_course_ids(self):
+        client = FakeClient()
+        plans = [
+            plan("c1", "u1", "k1", [], fallback_units=[], name="课程一"),
+            plan("c2", "u2", "k2", [], fallback_units=[3], name="课程二"),
+        ]
+        thread = StudyThread(
+            client, None, None, None, [], 90, [],
+            course_plans=plans,
+        )
+        thread.run()
+
+        self.assertEqual(client.leaves_calls, [("c2", "u2", "k2", 3)])
+        self.assertEqual(
+            [(c[0], c[1], c[2]) for c in client.submitted],
+            [("c2", "u2", "UNIT3-SCO1")],
+        )
+
+    def test_study_thread_skips_invisible_chapters_per_course(self):
+        client = FakeClient()
+        plans = [
+            plan("c1", "u1", "k1", [chapter("A1", visible="false"), chapter("A2")]),
+            plan("c2", "u2", "k2", [chapter("B1", complete="已完成")]),
+        ]
+        thread = StudyThread(
+            client, None, None, None, [], 90, [],
+            course_plans=plans,
+        )
+        thread.run()
+
+        self.assertEqual([c[2] for c in client.submitted], ["A2"])
+
+    def test_time_thread_splits_total_time_across_all_courses(self):
+        client = FakeClient()
+        plans = [
+            plan("c1", "u1", "k1", [chapter("A1"), chapter("A2")]),
+            plan("c2", "u2", "k2", [chapter("B1")]),
+        ]
+        thread = TimeStudyThread(
+            client, None, None, None, [], 3, 0, [],
+            max_concurrent=1, course_plans=plans,
+        )
+        results = []
+        thread.study_finished.connect(results.append)
+
+        thread.run()
+
+        # 3 分钟平分给 3 个章节 = 每个 60 秒
+        self.assertEqual(
+            sorted(client.timed),
+            sorted([
+                ("c1", "u1", "A1", 60),
+                ("c1", "u1", "A2", 60),
+                ("c2", "u2", "B1", 60),
+            ]),
+        )
+        self.assertEqual(results[0]["way1_succeed"], 3)
+
+    def test_time_thread_fallback_units_fetch_with_plan_ids(self):
+        client = FakeClient()
+        plans = [
+            plan("c1", "u1", "k1", [], fallback_units=[], name="课程一"),
+            plan("c2", "u2", "k2", [], fallback_units=[5], name="课程二"),
+        ]
+        thread = TimeStudyThread(
+            client, None, None, None, [], 2, 0, [],
+            max_concurrent=1, course_plans=plans,
+        )
+        thread.run()
+
+        self.assertEqual(client.leaves_calls, [("c2", "u2", "k2", 5)])
+        self.assertEqual(client.timed, [("c2", "u2", "UNIT5-SCO1", 120)])
 
 
 if __name__ == "__main__":

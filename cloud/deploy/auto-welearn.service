@@ -1,0 +1,34 @@
+[Unit]
+Description=WeLearn 云端控制台
+Documentation=https://github.com/DawnTau/Auto_WeLearn-Mod
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=welearn
+Group=welearn
+WorkingDirectory=/opt/auto-welearn
+
+# 只监听本地，外部经 Nginx / Tailscale 进来
+Environment=AUTOWL_HOST=127.0.0.1
+Environment=AUTOWL_PORT=8848
+Environment=AUTOWL_DATA=/var/lib/auto-welearn
+# 想再加一层口令就取消下面这行注释（前端会提示输入）
+# Environment=AUTOWL_TOKEN=换成你的随机口令
+
+ExecStart=/opt/auto-welearn/.venv/bin/python -m cloud.server
+Restart=on-failure
+RestartSec=3
+
+# --- 加固 ---
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/auto-welearn
+StateDirectory=auto-welearn
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

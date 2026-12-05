@@ -70,7 +70,7 @@ class StudyThread(QThread):
 
     def __init__(
         self, client: WeLearnClient, cid, uid, classid, unit_idx, accuracy_config, current_units,
-        selected_chapters=None,
+        selected_chapters=None, course_plans=None,
     ):
         super().__init__()
         self.client = client
@@ -82,6 +82,9 @@ class StudyThread(QThread):
         self.current_units = current_units
         # 界面勾选的具体章节（叶子 dict 列表）；为 None 时退回按单元整取
         self.selected_chapters = selected_chapters
+        # 多课程计划：[{course, cid, uid, classid, chapters, fallback_units}]
+        # 提供时优先按计划逐课程执行，忽略上面的单课程参数
+        self.course_plans = course_plans
         self._stop_flag = False
 
     def process_chapters(self, chapters):
@@ -149,43 +152,82 @@ class StudyThread(QThread):
 
         return 0, 0, 0, 0
 
-    def run(self):
-        total_way1_succeed, total_way1_failed = 0, 0
-        total_way2_succeed, total_way2_failed = 0, 0
-        self._stop_flag = False
-
+    def run_one_course(self, cid, uid, classid, selected_chapters, fallback_units):
+        """在指定课程上下文里执行选定章节 + 单元兜底，返回 (w1s, w1f, w2s, w2f)"""
+        saved = (self.cid, self.uid, self.classid)
+        self.cid, self.uid, self.classid = cid, uid, classid
+        way1_succeed = way1_failed = way2_succeed = way2_failed = 0
         try:
             # 界面勾选了具体章节：先处理这些章节
-            if self.selected_chapters is not None:
-                chapters = self.selected_chapters
+            if selected_chapters is not None:
                 self.progress_update.emit(
                     "unit_start",
-                    f"\n=== 开始处理界面选定的 {len(chapters)} 个章节 ===",
+                    f"\n=== 开始处理界面选定的 {len(selected_chapters)} 个章节 ===",
                 )
-                result = self.process_chapters(chapters)
-                total_way1_succeed += result[0]
-                total_way1_failed += result[1]
-                total_way2_succeed += result[2]
-                total_way2_failed += result[3]
+                result = self.process_chapters(selected_chapters)
+                way1_succeed += result[0]
+                way1_failed += result[1]
+                way2_succeed += result[2]
+                way2_failed += result[3]
                 self.progress_update.emit("unit_finish", "=== 选定章节处理完成 ===\n")
 
             # 单元级兜底（例如某单元章节拉取失败时按整单元处理）
-            unit_indices = self.unit_idx if isinstance(self.unit_idx, list) else [self.unit_idx]
-
-            for unit_index in unit_indices:
+            for unit_index in fallback_units or []:
                 if self._stop_flag:
                     break
                 self.progress_update.emit(
                     "unit_start", f"\n=== 开始处理第 {unit_index + 1} 单元 ==="
                 )
                 result = self.process_unit(unit_index)
-                total_way1_succeed += result[0]
-                total_way1_failed += result[1]
-                total_way2_succeed += result[2]
-                total_way2_failed += result[3]
+                way1_succeed += result[0]
+                way1_failed += result[1]
+                way2_succeed += result[2]
+                way2_failed += result[3]
                 self.progress_update.emit(
                     "unit_finish", f"=== 第 {unit_index + 1} 单元处理完成 ===\n"
                 )
+        finally:
+            self.cid, self.uid, self.classid = saved
+
+        return way1_succeed, way1_failed, way2_succeed, way2_failed
+
+    def run(self):
+        total_way1_succeed, total_way1_failed = 0, 0
+        total_way2_succeed, total_way2_failed = 0, 0
+        self._stop_flag = False
+
+        try:
+            if self.course_plans:
+                # 多课程：逐门课程按各自的章节选择执行
+                for index, plan in enumerate(self.course_plans):
+                    if self._stop_flag:
+                        break
+                    course_name = plan.get("course_name") or plan.get("cid") or f"课程 {index + 1}"
+                    self.progress_update.emit(
+                        "unit_start",
+                        f"\n===== 课程 {index + 1}/{len(self.course_plans)}: {course_name} =====",
+                    )
+                    result = self.run_one_course(
+                        plan.get("cid"), plan.get("uid"), plan.get("classid"),
+                        plan.get("chapters") or [], plan.get("fallback_units") or [],
+                    )
+                    total_way1_succeed += result[0]
+                    total_way1_failed += result[1]
+                    total_way2_succeed += result[2]
+                    total_way2_failed += result[3]
+                    self.progress_update.emit(
+                        "unit_finish",
+                        f"===== 课程 {index + 1}/{len(self.course_plans)} 处理完成 =====\n",
+                    )
+            else:
+                # 单课程（兼容旧调用）
+                unit_indices = self.unit_idx if isinstance(self.unit_idx, list) else [self.unit_idx]
+                result = self.run_one_course(
+                    self.cid, self.uid, self.classid,
+                    self.selected_chapters, unit_indices,
+                )
+                total_way1_succeed, total_way1_failed = result[0], result[1]
+                total_way2_succeed, total_way2_failed = result[2], result[3]
 
             result = {
                 "way1_succeed": total_way1_succeed,
@@ -212,7 +254,7 @@ class TimeStudyThread(QThread):
     def __init__(
         self, client: WeLearnClient, cid, uid, classid, unit_idx,
         total_minutes, random_range, current_units, max_concurrent=10,
-        selected_chapters=None,
+        selected_chapters=None, course_plans=None,
     ):
         super().__init__()
         self.client = client
@@ -220,12 +262,15 @@ class TimeStudyThread(QThread):
         self.uid = uid
         self.classid = classid
         self.unit_idx = unit_idx
-        self.total_minutes = total_minutes  # 每单元总分钟数
+        self.total_minutes = total_minutes  # 所有选中章节平分的总分钟数
         self.random_range = random_range    # 随机扰动分钟数
         self.current_units = current_units
         self.max_concurrent = max_concurrent
         # 界面勾选的具体章节（叶子 dict 列表）；为 None 时退回按单元整取
         self.selected_chapters = selected_chapters
+        # 多课程计划：[{course, cid, uid, classid, chapters, fallback_units}]
+        # 提供时优先按计划逐课程收集章节，忽略上面的单课程参数
+        self.course_plans = course_plans
         self._stop_flag = False
         self.per_course_time = 0  # 每课程秒数，在处理单元时计算
 
@@ -240,19 +285,22 @@ class TimeStudyThread(QThread):
         self.per_course_time = total_seconds // course_count if course_count > 0 else total_seconds
         return actual_minutes, self.per_course_time
 
-    def study_single_course(self, chapter):
-        """刷单个课程的时长"""
+    def study_single_course(self, job):
+        """刷单个课程的时长。job = {"cid", "uid", "chapter"}"""
         if self._stop_flag:
             return False
-        
+
+        chapter = job["chapter"]
+        cid = job.get("cid") or self.cid
+        uid = job.get("uid") or self.uid
         course_location = chapter.get("location", "未知课程")
         learning_time = self.per_course_time
-        
+
         self.progress_update.emit(
             "start", f"[并发刷时长] {course_location} - {learning_time}秒"
         )
-        
-        success = self.client.simulate_time(self.cid, self.uid, chapter["id"], learning_time)
+
+        success = self.client.simulate_time(cid, uid, chapter["id"], learning_time)
         
         if success:
             self.progress_update.emit(
@@ -297,7 +345,10 @@ class TimeStudyThread(QThread):
             # 使用线程池并发刷
             with ThreadPoolExecutor(max_workers=self.max_concurrent) as executor:
                 futures = {
-                    executor.submit(self.study_single_course, ch): ch 
+                    executor.submit(
+                        self.study_single_course,
+                        {"cid": self.cid, "uid": self.uid, "chapter": ch},
+                    ): ch
                     for ch in visible_chapters
                 }
                 
@@ -328,48 +379,97 @@ class TimeStudyThread(QThread):
             # unit_idx 现在是一个列表
             unit_indices = self.unit_idx if isinstance(self.unit_idx, list) else [self.unit_idx]
 
-            # 第一步：收集要刷时长的课程
-            all_chapters = []
-            if self.selected_chapters is not None:
-                # 界面已勾选具体章节：直接用，不再逐单元拉取
-                picked = [
-                    ch for ch in self.selected_chapters
-                    if ch.get("isvisible") != "false"
-                ]
-                skipped = len(self.selected_chapters) - len(picked)
+            # 第一步：收集要刷时长的课程，统一包装成 job 以支持多课程
+            all_jobs = []
+
+            def add_chapters(cid, uid, chapters, label=""):
+                picked = [ch for ch in chapters if ch.get("isvisible") != "false"]
+                skipped = len(chapters) - len(picked)
                 msg = f"使用界面选定的 {len(picked)} 个章节"
+                if label:
+                    msg += f"（{label}）"
                 if skipped:
                     msg += f"（跳过 {skipped} 个不可见）"
                 self.progress_update.emit("info", msg)
-                all_chapters.extend(picked)
+                all_jobs.extend(
+                    {"cid": cid, "uid": uid, "chapter": ch} for ch in picked
+                )
 
-            if unit_indices:
-                self.progress_update.emit("info", f"正在收集 {len(unit_indices)} 个单元的课程信息...")
-
-                for unit_index in unit_indices:
+            if self.course_plans:
+                # 多课程：逐门课程收集
+                for index, plan in enumerate(self.course_plans):
                     if self._stop_flag:
                         break
-
-                    success, leaves, message = self.client.get_sco_leaves(
-                        self.cid, self.uid, self.classid, unit_index
+                    plan_cid = plan.get("cid")
+                    plan_uid = plan.get("uid")
+                    plan_classid = plan.get("classid")
+                    course_name = plan.get("course_name") or plan_cid or f"课程 {index + 1}"
+                    self.progress_update.emit(
+                        "info",
+                        f"课程 {index + 1}/{len(self.course_plans)}: {course_name}",
                     )
 
-                    if success:
-                        visible = [ch for ch in leaves if ch.get("isvisible") != "false"]
-                        all_chapters.extend(visible)
-                        self.progress_update.emit("info", f"单元 {unit_index + 1}: 发现 {len(visible)} 个课程")
-                    else:
-                        self.progress_update.emit("error", f"单元 {unit_index + 1}: 获取失败 - {message}")
+                    add_chapters(
+                        plan_cid, plan_uid, plan.get("chapters") or [],
+                        label=course_name,
+                    )
 
-            if not all_chapters:
+                    for unit_index in plan.get("fallback_units") or []:
+                        if self._stop_flag:
+                            break
+                        success, leaves, message = self.client.get_sco_leaves(
+                            plan_cid, plan_uid, plan_classid, unit_index
+                        )
+                        if success:
+                            visible = [ch for ch in leaves if ch.get("isvisible") != "false"]
+                            all_jobs.extend(
+                                {"cid": plan_cid, "uid": plan_uid, "chapter": ch}
+                                for ch in visible
+                            )
+                            self.progress_update.emit(
+                                "info",
+                                f"  {course_name} 单元 {unit_index + 1}: 发现 {len(visible)} 个课程",
+                            )
+                        else:
+                            self.progress_update.emit(
+                                "error",
+                                f"  {course_name} 单元 {unit_index + 1}: 获取失败 - {message}",
+                            )
+            else:
+                # 单课程（兼容旧调用）
+                if self.selected_chapters is not None:
+                    add_chapters(self.cid, self.uid, self.selected_chapters)
+
+                if unit_indices:
+                    self.progress_update.emit("info", f"正在收集 {len(unit_indices)} 个单元的课程信息...")
+
+                    for unit_index in unit_indices:
+                        if self._stop_flag:
+                            break
+
+                        success, leaves, message = self.client.get_sco_leaves(
+                            self.cid, self.uid, self.classid, unit_index
+                        )
+
+                        if success:
+                            visible = [ch for ch in leaves if ch.get("isvisible") != "false"]
+                            all_jobs.extend(
+                                {"cid": self.cid, "uid": self.uid, "chapter": ch}
+                                for ch in visible
+                            )
+                            self.progress_update.emit("info", f"单元 {unit_index + 1}: 发现 {len(visible)} 个课程")
+                        else:
+                            self.progress_update.emit("error", f"单元 {unit_index + 1}: 获取失败 - {message}")
+
+            if not all_jobs:
                 self.progress_update.emit("error", "没有找到可刷的课程")
                 return
 
             # 第二步：计算每课程时间
-            actual_minutes, per_course_seconds = self.calculate_unit_time(len(all_chapters))
+            actual_minutes, per_course_seconds = self.calculate_unit_time(len(all_jobs))
             self.progress_update.emit(
                 "info",
-                f"总共 {len(all_chapters)} 个课程，总时长 {actual_minutes} 分钟，每课程 {per_course_seconds} 秒"
+                f"总共 {len(all_jobs)} 个课程，总时长 {actual_minutes} 分钟，每课程 {per_course_seconds} 秒"
             )
             if per_course_seconds > 1800:
                 self.progress_update.emit(
@@ -384,8 +484,8 @@ class TimeStudyThread(QThread):
             # 第三步：并发处理所有课程
             with ThreadPoolExecutor(max_workers=self.max_concurrent) as executor:
                 futures = {
-                    executor.submit(self.study_single_course, ch): ch 
-                    for ch in all_chapters
+                    executor.submit(self.study_single_course, job): job
+                    for job in all_jobs
                 }
                 
                 for future in as_completed(futures):

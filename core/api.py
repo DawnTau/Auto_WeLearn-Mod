@@ -226,7 +226,12 @@ class WeLearnClient:
 
         return way1_succeed, way1_failed, way2_succeed, way2_failed
 
-    def simulate_time(self, cid, uid, scoid, learning_time) -> bool:
+    def simulate_time(self, cid, uid, scoid, learning_time, should_stop=None) -> bool:
+        """模拟学习时长。
+
+        should_stop: 可选回调，每秒检查一次；返回 True 就中断本节并返回 False。
+        没有这个的话，一节 40 分钟的课点「停止」要等 40 分钟才生效。
+        """
         try:
             common_data = {"uid": uid, "cid": cid, "scoid": scoid}
             common_headers = {
@@ -241,6 +246,9 @@ class WeLearnClient:
             )
 
             for current_time in range(1, learning_time + 1):
+                if should_stop is not None and should_stop():
+                    # 已请求停止：不补 savescoinfo，平台保留已累计的时长
+                    return False
                 time.sleep(1)
                 if current_time % 60 == 0:
                     self.session.post(

@@ -1,0 +1,569 @@
+# -*- coding: utf-8 -*-
+"""WeLearn 云端控制台（FastAPI）。
+
+设计目标：服务器上无图形界面也能操作——浏览器/手机打开网页，
+填账号密码、选课程章节、点开始，实时看日志。
+
+启动：
+    python -m cloud.server              # 默认 127.0.0.1:8848
+    AUTOWL_HOST=0.0.0.0 python -m cloud.server
+    AUTOWL_TOKEN=你的口令 python -m cloud.server   # 开启访问令牌
+
+接口：
+    GET    /                              单页控制台
+    GET    /api/accounts                  账号列表（不含密码）
+    POST   /api/accounts                  新增账号
+    POST   /api/accounts/import           批量导入（文本）
+    DELETE /api/accounts/{u}              删除账号
+    POST   /api/accounts/{u}/login        测试登录
+    GET    /api/accounts/{u}/courses      课程列表
+    GET    /api/accounts/{u}/units?cid=   单元 + 章节树
+    POST   /api/accounts/{u}/run          启动任务
+    POST   /api/accounts/{u}/stop         停止任务
+    GET    /api/accounts/{u}/task?offset= 任务状态 + 增量日志
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from core.api import WeLearnClient
+from cloud import assistant, runner
+from cloud.store import AccountStore
+
+BASE = Path(__file__).resolve().parent
+STATIC = BASE / "static"
+
+STORE = AccountStore()
+SESSIONS: Dict[str, WeLearnClient] = {}
+TASKS: Dict[str, "Task"] = {}
+AUTH_TOKEN = os.environ.get("AUTOWL_TOKEN", "").strip()
+
+app = FastAPI(title="WeLearn 云端控制台", version="1.0.0")
+
+
+# --------------------------------------------------------------------------- #
+# 任务状态
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Task:
+    username: str
+    mode: str = ""
+    status: str = "idle"          # idle / running / stopping / done / stopped / error
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+    result: Optional[dict] = None
+    error: str = ""
+    logs: List[dict] = field(default_factory=list)
+    stop_token: runner.StopToken = field(default_factory=runner.StopToken)
+    thread: Optional[threading.Thread] = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def log(self, level: str, message: str) -> None:
+        with self.lock:
+            self.logs.append({"t": round(time.time(), 3), "level": level, "msg": message})
+            # 长任务防止内存无限增长
+            if len(self.logs) > 6000:
+                del self.logs[:2000]
+
+    def snapshot(self, offset: int = 0) -> dict:
+        with self.lock:
+            total = len(self.logs)
+            chunk = self.logs[offset:] if offset < total else []
+        return {
+            "username": self.username,
+            "mode": self.mode,
+            "status": self.status,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "result": self.result,
+            "error": self.error,
+            "log_total": total,
+            "logs": chunk,
+        }
+
+
+def _task(username: str) -> Task:
+    task = TASKS.get(username)
+    if task is None:
+        task = Task(username=username)
+        TASKS[username] = task
+    return task
+
+
+# --------------------------------------------------------------------------- #
+# 鉴权
+# --------------------------------------------------------------------------- #
+
+def check_auth(request: Request, token: str = Query(default="")) -> None:
+    """设置 AUTOWL_TOKEN 后，所有 /api 请求都要带令牌。"""
+    if not AUTH_TOKEN:
+        return
+    supplied = token or request.headers.get("x-auth-token", "")
+    if supplied != AUTH_TOKEN:
+        raise HTTPException(status_code=401, detail="需要访问令牌")
+
+
+# --------------------------------------------------------------------------- #
+# 会话
+# --------------------------------------------------------------------------- #
+
+def get_client(username: str, force_login: bool = False) -> WeLearnClient:
+    if not force_login:
+        cached = SESSIONS.get(username)
+        if cached is not None:
+            return cached
+
+    acc = STORE.get(username)
+    if not acc:
+        raise HTTPException(status_code=404, detail="账号不存在")
+
+    ok, msg, client = runner.login(acc["username"], acc["password"])
+    if not ok:
+        SESSIONS.pop(username, None)
+        raise HTTPException(status_code=400, detail=f"登录失败: {msg}")
+
+    SESSIONS[username] = client
+    return client
+
+
+# --------------------------------------------------------------------------- #
+# 请求体
+# --------------------------------------------------------------------------- #
+
+class AddAccount(BaseModel):
+    username: str
+    password: str
+    nickname: str = ""
+
+
+class ImportBody(BaseModel):
+    text: str
+
+
+class UpdateAccount(BaseModel):
+    password: Optional[str] = None
+    nickname: Optional[str] = None
+
+
+class RunBody(BaseModel):
+    mode: str = "homework"                 # homework / time
+    cid: str
+    uid: Optional[str] = None
+    classid: Optional[str] = None
+    chapters: Optional[List[dict]] = None
+    units: Optional[List[int]] = None
+    accuracy: int = 100
+    accuracy_range: Optional[List[int]] = None
+    total_minutes: int = 1200
+    random_range: int = 0
+    concurrency: int = 1
+
+
+# --------------------------------------------------------------------------- #
+# 页面
+# --------------------------------------------------------------------------- #
+
+@app.get("/")
+def index():
+    # 页面改动要立刻生效，别让浏览器/WebView 拿缓存里的旧版本
+    return FileResponse(
+        STATIC / "index.html",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/service-worker.js")
+def service_worker():
+    # Service Worker 必须从根路径提供，作用域才能覆盖整个站点
+    return FileResponse(
+        STATIC / "service-worker.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+app.mount("/icons", StaticFiles(directory=STATIC / "icons"), name="icons")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "accounts": STORE.count(), "auth_required": bool(AUTH_TOKEN)}
+
+
+# --------------------------------------------------------------------------- #
+# 账号
+# --------------------------------------------------------------------------- #
+
+@app.get("/api/accounts", dependencies=[Depends(check_auth)])
+def list_accounts():
+    items = STORE.public_list()
+    for item in items:
+        task = TASKS.get(item["username"])
+        item["task_status"] = task.status if task else "idle"
+        item["task_result"] = task.result if task else None
+    return {"accounts": items}
+
+
+@app.post("/api/accounts", dependencies=[Depends(check_auth)])
+def add_account(body: AddAccount):
+    if not STORE.add(body.username, body.password, body.nickname):
+        raise HTTPException(status_code=400, detail="账号已存在或用户名/密码为空")
+    return {"ok": True}
+
+
+@app.post("/api/accounts/import", dependencies=[Depends(check_auth)])
+def import_accounts(body: ImportBody):
+    added, skipped, err = STORE.import_text(body.text)
+    return {"added": added, "skipped": skipped, "error": err}
+
+
+@app.patch("/api/accounts/{username}", dependencies=[Depends(check_auth)])
+def update_account(username: str, body: UpdateAccount):
+    if not STORE.update(username, body.password, body.nickname):
+        raise HTTPException(status_code=404, detail="账号不存在")
+    SESSIONS.pop(username, None)
+    return {"ok": True}
+
+
+@app.delete("/api/accounts/{username}", dependencies=[Depends(check_auth)])
+def delete_account(username: str):
+    task = TASKS.get(username)
+    if task and task.status == "running":
+        raise HTTPException(status_code=409, detail="任务运行中，请先停止")
+    STORE.remove(username)
+    SESSIONS.pop(username, None)
+    TASKS.pop(username, None)
+    return {"ok": True}
+
+
+@app.post("/api/accounts/{username}/login", dependencies=[Depends(check_auth)])
+def test_login(username: str):
+    acc = STORE.get(username)
+    if not acc:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    ok, msg, client = runner.login(acc["username"], acc["password"])
+    if ok:
+        SESSIONS[username] = client
+    return {"ok": ok, "message": msg}
+
+
+# --------------------------------------------------------------------------- #
+# 课程 / 单元
+# --------------------------------------------------------------------------- #
+
+@app.get("/api/accounts/{username}/courses", dependencies=[Depends(check_auth)])
+def courses(username: str):
+    client = get_client(username)
+    ok, data, msg = runner.list_courses(client)
+    if not ok:
+        # session 可能过期，重登一次再试
+        client = get_client(username, force_login=True)
+        ok, data, msg = runner.list_courses(client)
+    if not ok:
+        raise HTTPException(status_code=502, detail=msg)
+    return {"courses": data}
+
+
+@app.get("/api/accounts/{username}/units", dependencies=[Depends(check_auth)])
+def units(username: str, cid: str = Query(...)):
+    client = get_client(username)
+    ok, data, msg = runner.list_units(client, cid)
+    if not ok:
+        client = get_client(username, force_login=True)
+        ok, data, msg = runner.list_units(client, cid)
+    if not ok:
+        raise HTTPException(status_code=502, detail=msg)
+    return data
+
+
+# --------------------------------------------------------------------------- #
+# 任务
+# --------------------------------------------------------------------------- #
+
+def _launch_task(
+    username: str,
+    client: WeLearnClient,
+    mode: str,
+    cid: str,
+    uid: str,
+    classid: str,
+    chapters: Optional[List[dict]],
+    units: Optional[List[int]],
+    accuracy=100,
+    total_minutes: int = 1200,
+    random_range: int = 0,
+    concurrency: int = 1,
+) -> Task:
+    """起一个任务线程。调用方负责先确认该账号没有在跑。"""
+    task = _task(username)
+    task.mode = mode
+    task.status = "running"
+    task.started_at = time.time()
+    task.finished_at = None
+    task.result = None
+    task.error = ""
+    task.stop_token = runner.StopToken()
+    with task.lock:
+        task.logs.clear()
+
+    def work() -> None:
+        try:
+            if mode == "time":
+                result = runner.run_time(
+                    client, cid, uid, classid,
+                    chapters=chapters, units=units,
+                    total_minutes=total_minutes,
+                    random_range=random_range,
+                    concurrency=concurrency,
+                    log=task.log, stop=task.stop_token,
+                )
+            else:
+                result = runner.run_homework(
+                    client, cid, uid, classid,
+                    chapters=chapters, units=units,
+                    accuracy=accuracy,
+                    log=task.log, stop=task.stop_token,
+                )
+            task.result = result
+            task.status = "stopped" if task.stop_token.stopped else "done"
+            task.log("info", f"任务结束：{result}")
+        except Exception as exc:
+            task.error = str(exc)
+            task.status = "error"
+            task.log("err", f"任务异常：{exc}")
+        finally:
+            task.finished_at = time.time()
+
+    task.thread = threading.Thread(target=work, name=f"task-{username}", daemon=True)
+    task.thread.start()
+    return task
+
+
+@app.post("/api/accounts/{username}/run", dependencies=[Depends(check_auth)])
+def run_task(username: str, body: RunBody):
+    task = _task(username)
+    if task.status in ("running", "stopping"):
+        raise HTTPException(status_code=409, detail="该账号已有任务在运行")
+
+    if not body.chapters and not body.units:
+        raise HTTPException(status_code=400, detail="请至少选择一个章节或单元")
+
+    client = get_client(username)
+
+    uid, classid = body.uid, body.classid
+    if not uid or not classid:
+        ok, info, msg = client.get_course_info(body.cid)
+        if not ok:
+            raise HTTPException(status_code=502, detail=msg)
+        uid, classid = info["uid"], info["classid"]
+
+    accuracy = body.accuracy_range if body.accuracy_range else body.accuracy
+
+    _launch_task(
+        username, client, body.mode, body.cid, uid, classid,
+        body.chapters, body.units,
+        accuracy=accuracy,
+        total_minutes=body.total_minutes,
+        random_range=body.random_range,
+        concurrency=body.concurrency,
+    )
+
+    return {"ok": True, "status": "running"}
+
+
+@app.post("/api/accounts/{username}/stop", dependencies=[Depends(check_auth)])
+def stop_task(username: str):
+    task = TASKS.get(username)
+    if not task or task.status != "running":
+        return {"ok": False, "detail": "没有正在运行的任务"}
+    task.stop_token.stop()
+    task.status = "stopping"
+    task.log("warn", "已请求停止，等待当前章节结束…")
+    return {"ok": True}
+
+
+@app.get("/api/accounts/{username}/task", dependencies=[Depends(check_auth)])
+def task_state(username: str, offset: int = 0):
+    return _task(username).snapshot(offset)
+
+
+# --------------------------------------------------------------------------- #
+# AI 助手：一句话加账号 + 选课本 + 起任务
+# --------------------------------------------------------------------------- #
+
+class ChatBody(BaseModel):
+    message: str
+    history: Optional[List[dict]] = None
+
+
+HELP_TEXT = (
+    "没太听懂。可以这样说：\n"
+    "· 加账号 13800138000 密码 abc123，课本《新视野大学英语3》，作业刷 95 分\n"
+    "· 给 13800138000 刷时长 800 分钟，视听说\n"
+    "· 停止 13800138000\n"
+    "· 有哪些账号"
+)
+
+
+def _chat_reply(text: str, plan: dict, engine: str, started: bool = False, extra: Optional[dict] = None):
+    payload = {"reply": text, "plan": plan, "engine": engine, "started": started}
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+@app.post("/api/chat", dependencies=[Depends(check_auth)])
+def chat(body: ChatBody):
+    plan, engine = assistant.parse(body.message, body.history)
+    action = plan["action"]
+    username = plan["username"]
+
+    # ---- 查账号 ----
+    if action == "list":
+        accs = STORE.public_list()
+        if not accs:
+            return _chat_reply("现在一个账号都没有。", plan, engine)
+        lines = [f"{a['username']}（{a['created_at'][:10] or '日期未知'} 添加）" for a in accs]
+        return _chat_reply(f"共 {len(accs)} 个账号：\n" + "\n".join(lines), plan, engine)
+
+    # ---- 停止 ----
+    if action == "stop":
+        if not username:
+            return _chat_reply("要停哪个账号？把手机号告诉我。", plan, engine)
+        task = TASKS.get(username)
+        if not task or task.status not in ("running", "stopping"):
+            return _chat_reply(f"{username} 当前没有在跑的任务。", plan, engine)
+        task.stop_token.stop()
+        task.status = "stopping"
+        task.log("warn", "已请求停止（AI 助手）")
+        return _chat_reply(f"已让 {username} 停止，1 秒内生效。", plan, engine)
+
+    if action == "unknown" or not username:
+        return _chat_reply(HELP_TEXT, plan, engine)
+
+    # ---- 加账号 ----
+    notes: List[str] = []
+    if plan["password"]:
+        if STORE.add(username, plan["password"]):
+            notes.append(f"已添加账号 {username}")
+        elif STORE.get(username):
+            notes.append(f"账号 {username} 已存在，直接用它")
+        else:
+            return _chat_reply("用户名或密码为空，没加上。", plan, engine)
+
+    # 只说加账号，没提刷什么
+    if action == "add_only" or (not plan["mode"] and not plan["course_hint"]):
+        return _chat_reply(
+            "；".join(notes) + "。\n要刷什么？告诉我课本名和模式（作业 95 分 / 时长 800 分钟）。",
+            plan, engine,
+        )
+
+    # ---- 起任务 ----
+    task = _task(username)
+    if task.status in ("running", "stopping"):
+        return _chat_reply(f"{username} 已经有任务在跑，先停掉再开。", plan, engine)
+
+    try:
+        client = get_client(username)
+    except HTTPException as exc:
+        return _chat_reply(f"{username} 登录失败：{exc.detail}", plan, engine)
+
+    ok, courses, msg = runner.list_courses(client)
+    if not ok or not courses:
+        return _chat_reply(f"拉课程失败：{msg}", plan, engine)
+
+    course = assistant.match_course(courses, plan["course_hint"])
+    if not course:
+        names = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:12])
+        return _chat_reply(
+            f"没匹配到「{plan['course_hint']}」，这个账号有这些课：\n{names}\n换个说法再试一次。",
+            plan, engine,
+        )
+
+    cid = str(course.get("cid"))
+    ok, info, msg = client.get_course_info(cid)
+    if not ok:
+        return _chat_reply(f"读课程信息失败：{msg}", plan, engine)
+    uid, classid = info["uid"], info["classid"]
+
+    ok, data, msg = runner.list_units(client, cid)
+    if not ok:
+        return _chat_reply(f"拉章节失败：{msg}", plan, engine)
+
+    chapters: List[dict] = []
+    for leaves in (data.get("leaves_by_unit") or {}).values():
+        for ch in (leaves or []):
+            if ch.get("isvisible") != "false":
+                chapters.append(ch)
+
+    if not chapters:
+        return _chat_reply(f"《{course.get('name')}》没有可刷的章节。", plan, engine)
+
+    course_name = course.get("name") or cid
+    mode = plan["mode"] or "homework"
+
+    if mode == "time":
+        requested = plan["duration_minutes"] or 1200
+        budget = assistant.plan_time_budget(requested, len(chapters))
+        notes.append(
+            f"《{course_name}》{len(chapters)} 个章节，"
+            f"每节 {budget['per_course']} 秒，实际总时长 {budget['effective_minutes']} 分钟"
+        )
+        if budget["capped"]:
+            notes.append(f"（你要的 {requested} 分钟超了平台 1800 秒/节上限，已自动压到 {budget['effective_minutes']} 分钟）")
+        _launch_task(
+            username, client, "time", cid, uid, classid,
+            chapters, None,
+            total_minutes=int(budget["effective_minutes"]) or 1,
+            random_range=0, concurrency=1,
+        )
+    else:
+        accuracy = plan["accuracy"] if plan["accuracy"] is not None else 100
+        notes.append(f"《{course_name}》{len(chapters)} 个章节，刷作业，正确率 {accuracy}%")
+        _launch_task(
+            username, client, "homework", cid, uid, classid,
+            chapters, None,
+            accuracy=accuracy,
+        )
+
+    return _chat_reply("；".join(notes) + "。\n任务已启动，进度看下面日志。", plan, engine, started=True,
+                       extra={"username": username, "course": course_name})
+
+
+# --------------------------------------------------------------------------- #
+# 入口
+# --------------------------------------------------------------------------- #
+
+def main() -> None:
+    import uvicorn
+
+    host = os.environ.get("AUTOWL_HOST", "127.0.0.1")
+    port = int(os.environ.get("AUTOWL_PORT", "8848"))
+    ai = f"llm:{assistant.LLM_MODEL}" if assistant.llm_available() else "规则(未配 LLM)"
+    print(f"[auto-welearn] http://{host}:{port}  账号数={STORE.count()}  令牌={'开' if AUTH_TOKEN else '关'}  AI={ai}")
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

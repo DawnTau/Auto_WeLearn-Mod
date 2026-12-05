@@ -1,0 +1,330 @@
+# -*- coding: utf-8 -*-
+"""AI 助手：把自然语言指令解析成结构化动作，并提供课程匹配与时长预算工具。
+
+设计成两层：
+  1. parse_with_llm  —— 配了 OpenAI 兼容接口就用大模型解析（更懂自由说法）
+  2. parse_fallback  —— 没配 key 时用内置规则，覆盖常见说法，保证功能可用
+
+配置（环境变量，写在 run.bat 里）：
+  AUTOWL_LLM_BASE   例如 https://api.deepseek.com/v1
+  AUTOWL_LLM_KEY    你的 key
+  AUTOWL_LLM_MODEL  例如 deepseek-chat
+
+不配也能用，只是说法要贴近常见格式。
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import re
+from typing import Dict, List, Optional, Tuple
+
+import requests
+
+LLM_BASE = os.environ.get("AUTOWL_LLM_BASE", "").rstrip("/")
+LLM_KEY = os.environ.get("AUTOWL_LLM_KEY", "")
+LLM_MODEL = os.environ.get("AUTOWL_LLM_MODEL", "deepseek-v4-pro")
+
+# 平台单节上限
+MAX_SECONDS_PER_COURSE = 1800
+
+SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户的话解析成 JSON，只输出 JSON，不要解释。
+
+字段：
+  action       "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
+               | "stop" 停止 | "list" 查账号 | "unknown" 听不懂
+  username     学号或手机号，没有就 null
+  password     密码，没有就 null
+  course_hint  课本/课程名，用户怎么说就怎么填，没有就 null
+  mode         "homework" 刷作业 | "time" 刷时长，没说就 null
+  accuracy     作业正确率整数 0-100，没说就 null
+  duration_minutes  刷时长的总分钟数，没说就 null
+  reply        用中文一句话说明你打算做什么，给用户看
+
+示例：
+用户：帮我加个号 13800138000 密码 abc123，新视野第三册，作业刷 95 分
+输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hint":"新视野第三册","mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加 13800138000 并对其新视野第三册刷作业，正确率 95%"}
+
+用户：给 13800138000 刷 800 分钟视听说
+输出：{"action":"run","username":"13800138000","password":null,"course_hint":"视听说","mode":"time","accuracy":null,"duration_minutes":800,"reply":"给 13800138000 的视听说课程刷 800 分钟"}
+"""
+
+
+# --------------------------------------------------------------------------- #
+# 解析
+# --------------------------------------------------------------------------- #
+
+def llm_available() -> bool:
+    return bool(LLM_BASE and LLM_KEY)
+
+
+def _loads_loose(text: str) -> dict:
+    """模型可能套 ```json 围栏或前后加话，这里抠出第一个完整 JSON 对象。"""
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s)
+    try:
+        return json.loads(s)
+    except Exception:
+        pass
+    start, end = s.find("{"), s.rfind("}")
+    if start >= 0 and end > start:
+        return json.loads(s[start:end + 1])
+    raise ValueError("模型没有返回 JSON")
+
+
+def parse_with_llm(message: str, history: Optional[List[dict]] = None) -> dict:
+    """注意：agent2api 这类网关会把 system 消息丢掉，所以指令必须塞进 user。
+
+    实测：system 里放暗号模型不认；改成单条 user 后能稳定输出 JSON。
+    """
+    parts = [SYSTEM_PROMPT]
+    for h in (history or [])[-4:]:
+        who = "用户" if h.get("role") == "user" else "助手"
+        parts.append(f"{who}：{str(h.get('content', ''))[:300]}")
+    parts.append(f"用户：{message}")
+
+    payload = "\n\n".join(parts)
+    last_err: Exception = ValueError("未调用")
+    # 推理模型偶尔会返回空 content，重试两次再放弃
+    for _attempt in range(2):
+        try:
+            resp = requests.post(
+                f"{LLM_BASE}/chat/completions",
+                headers={"Authorization": f"Bearer {LLM_KEY}", "Content-Type": "application/json"},
+                json={
+                    "model": LLM_MODEL,
+                    "messages": [{"role": "user", "content": payload}],
+                    "temperature": 0,
+                    "max_tokens": 900,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=60,
+            )
+            resp.raise_for_status()
+            msg = resp.json()["choices"][0]["message"]
+            content = (msg.get("content") or "").strip()
+            if not content:
+                # 有些推理模型把内容全放 reasoning_content，content 是空的
+                content = (msg.get("reasoning_content") or "").strip()
+            if not content:
+                last_err = ValueError("模型返回空内容")
+                continue
+            return _normalize(_loads_loose(content))
+        except Exception as exc:
+            last_err = exc
+    raise last_err
+
+
+_CN_DIGIT = {"零": "0", "一": "1", "二": "2", "三": "3", "四": "4",
+             "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"}
+
+
+def _digitize(text: str) -> str:
+    """把「第三册」里的中文数字换成阿拉伯数字，方便和课程名对齐"""
+    return "".join(_CN_DIGIT.get(ch, ch) for ch in text or "")
+
+
+_NOISE_WORDS = (
+    "帮我", "加个", "加账", "账号", "密码", "课本", "教材", "课程", "刷", "挂",
+    "时长", "作业", "正确率", "准确率", "分钟", "小时", "分", "一个", "一下", "停止", "停下",
+)
+
+
+def _extract_course(text: str, username: Optional[str], password: Optional[str]) -> Optional[str]:
+    """从一句话里抠出课本名。先删掉账号密码，避免把它们当课程名。"""
+    t = text
+    if username:
+        t = t.replace(username, " ")
+    if password:
+        t = t.replace(password, " ")
+
+    # 1) 有「课本/教材/课程/书」关键词：取后面那段，遇到别的参数就截断
+    m = re.search(r"(?:课本|教材|课程|书)(?:是|叫|为|:|：)?\s*([^,;。\n]{2,30})", t)
+    if m:
+        cand = re.split(r"时长|作业|正确率|准确率|分钟|小时|刷|挂|\d+\s*分", m.group(1))[0]
+        cand = re.sub(r"^[的是为:：\s]+", "", cand).strip()
+        if len(cand) >= 2:
+            return cand
+
+    # 2) 没有关键词：在中文/英文片段里挑一个不像参数名的
+    for seg in re.findall(r"[\u4e00-\u9fa5A-Za-z]{2,24}", t):
+        if any(w in seg for w in _NOISE_WORDS):
+            continue
+        return seg
+    return None
+
+
+def parse_fallback(message: str) -> dict:
+    """没有 LLM 时的规则解析，覆盖常见说法。"""
+    msg = (message or "").strip()
+    text = msg.replace("，", ",").replace("：", ":")
+
+    # 账号：11 位手机号优先，其次 6 位以上纯数字
+    username = None
+    m = re.search(r"\b1[3-9]\d{9}\b", text)
+    if m:
+        username = m.group(0)
+    else:
+        m = re.search(r"(?<!\d)(\d{6,20})(?!\d)", text)
+        if m:
+            username = m.group(1)
+
+    # 密码：关键词后面那段
+    password = None
+    m = re.search(r"密码(?:是|为|:|：)?\s*([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
+    if m:
+        password = m.group(1)
+
+    # 正确率
+    accuracy = None
+    m = re.search(r"(?:正确率|准确率)\s*(\d{1,3})", text) or re.search(r"(\d{1,3})\s*分", text)
+    if m:
+        v = int(m.group(1))
+        if 0 <= v <= 100:
+            accuracy = v
+
+    # 时长
+    duration = None
+    m = re.search(r"(\d{1,5})\s*(?:分钟|min)", text)
+    if m:
+        duration = int(m.group(1))
+    else:
+        m = re.search(r"(\d{1,3}(?:\.\d)?)\s*(?:小时|h\b)", text)
+        if m:
+            duration = int(float(m.group(1)) * 60)
+
+    # 模式
+    mode = None
+    if re.search(r"时长|挂机|刷时间|挂时长", text):
+        mode = "time"
+    if re.search(r"作业|正确率|分数|做题", text):
+        mode = "homework"
+
+    # 课程名
+    course_hint = _extract_course(text, username, password)
+
+    # 动作
+    if re.search(r"停止|停下|别刷了", text):
+        action = "stop"
+    elif re.search(r"有(?:哪些|什么)账号|账号列表|列出账号", text):
+        action = "list"
+    elif username and password:
+        action = "add_and_run" if (mode or course_hint) else "add_only"
+    elif username:
+        action = "run"
+    else:
+        action = "unknown"
+
+    return _normalize({
+        "action": action,
+        "username": username,
+        "password": password,
+        "course_hint": course_hint,
+        "mode": mode,
+        "accuracy": accuracy,
+        "duration_minutes": duration,
+        "reply": "",
+    })
+
+
+def _normalize(plan: dict) -> dict:
+    """把模型/规则的输出收敛到统一类型，防止脏值把执行层搞崩。"""
+    if not isinstance(plan, dict):
+        plan = {}
+
+    def _int(v, lo, hi):
+        try:
+            n = int(v)
+            return n if lo <= n <= hi else None
+        except (TypeError, ValueError):
+            return None
+
+    action = str(plan.get("action") or "unknown").strip()
+    if action not in ("add_and_run", "add_only", "run", "stop", "list", "unknown"):
+        action = "unknown"
+
+    mode = plan.get("mode")
+    mode = mode if mode in ("homework", "time") else None
+
+    return {
+        "action": action,
+        "username": (str(plan.get("username")).strip() if plan.get("username") else None),
+        "password": (str(plan.get("password")) if plan.get("password") else None),
+        "course_hint": (str(plan.get("course_hint")).strip() if plan.get("course_hint") else None),
+        "mode": mode,
+        "accuracy": _int(plan.get("accuracy"), 0, 100),
+        "duration_minutes": _int(plan.get("duration_minutes"), 1, 100000),
+        "reply": str(plan.get("reply") or "").strip(),
+    }
+
+
+def parse(message: str, history: Optional[List[dict]] = None) -> Tuple[dict, str]:
+    """返回 (plan, 解析器名)。LLM 挂了自动退回规则解析。"""
+    if llm_available():
+        try:
+            return parse_with_llm(message, history), "llm"
+        except Exception:
+            pass
+    return parse_fallback(message), "rule"
+
+
+# --------------------------------------------------------------------------- #
+# 课程匹配
+# --------------------------------------------------------------------------- #
+
+def _norm_name(s: str) -> str:
+    s = _digitize(s or "").replace("册", "版")   # 「第三册」和「第三版」当同一回事
+    return re.sub(r"[\s（）()《》【】\[\]·、,，。.\-_/|:：;；\"'“”‘’]", "", s).lower()
+
+
+def match_course(courses: List[dict], hint: Optional[str]) -> Optional[dict]:
+    """按名字模糊匹配课程。匹配不到返回 None，让上层去问用户。"""
+    if not courses:
+        return None
+    if not hint:
+        return courses[0] if len(courses) == 1 else None
+
+    h = _norm_name(hint)
+    if not h:
+        return None
+
+    best, best_score = None, 0.0
+    for c in courses:
+        name = c.get("name") or c.get("cname") or c.get("title") or ""
+        n = _norm_name(name)
+        if not n:
+            continue
+        score = difflib.SequenceMatcher(None, h, n).ratio()
+        if h in n or n in h:      # 包含关系更可信
+            score += 0.35
+        # 命中数字（第3册 / 3）再加一点
+        if re.search(r"\d", h) and re.search(r"\d", n):
+            if set(re.findall(r"\d", h)) & set(re.findall(r"\d", n)):
+                score += 0.1
+        if score > best_score:
+            best, best_score = c, score
+
+    return best if best_score >= 0.4 else None
+
+
+# --------------------------------------------------------------------------- #
+# 时长预算
+# --------------------------------------------------------------------------- #
+
+def plan_time_budget(duration_minutes: int, course_count: int) -> Dict[str, object]:
+    """把总时长摊到每节课，并压到平台 1800 秒上限内。"""
+    if course_count <= 0:
+        return {"per_course": 0, "effective_minutes": 0, "capped": False, "requested": duration_minutes}
+
+    per = int(duration_minutes * 60 / course_count)
+    capped = per > MAX_SECONDS_PER_COURSE
+    per = min(per, MAX_SECONDS_PER_COURSE)
+    return {
+        "per_course": per,
+        "effective_minutes": round(per * course_count / 60),
+        "capped": capped,
+        "requested": duration_minutes,
+    }

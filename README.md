@@ -125,12 +125,33 @@ Auto_WeLearn/
 │   ├── account_detail.py    # 账号详情对话框（选课、参数设置、执行任务）
 │   └── workers.py           # 后台工作线程（登录、获取课程、刷作业、刷时长）
 │
+├── cloud/                   # 云端无 GUI 运行层（可选）
+│   ├── runner.py            # 执行器：把 QThread 逻辑剥离成纯 Python
+│   ├── store.py             # 账号持久化（0600 JSON）
+│   ├── server.py            # FastAPI Web 控制台
+│   ├── static/index.html    # 单页界面（手机可用）
+│   ├── selftest.py          # 自检：假客户端验证，不需要真实账号
+│   ├── README-cloud.md      # 部署指南
+│   └── deploy/              # systemd / nginx 配置
+│
 ├── pyproject.toml           # 项目配置（uv/pip 依赖）
 ├── requirements.txt         # pip 依赖列表
 ├── uv.lock                  # uv 依赖锁定文件
 ├── .gitignore               # Git 忽略规则
 └── README.md                # 项目说明
 ```
+
+## 云端运行（可选）
+
+`core/` 不依赖 PyQt5，所以可以把业务层直接搬到服务器，用浏览器操作——手机上也能加账号、选章节、看日志。
+
+```bash
+python -m pip install -r cloud/requirements-cloud.txt
+python -m cloud.selftest          # 自检，应输出「全部通过」
+python -m cloud.server            # 打开 http://127.0.0.1:8848
+```
+
+完整部署（systemd + Nginx + HTTPS / Tailscale、账号存储与安全、机房网络前置检查）见 **[cloud/README-cloud.md](cloud/README-cloud.md)**。
 
 ## 使用说明
 

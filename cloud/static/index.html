@@ -1,0 +1,810 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WeLearn 云端控制台</title>
+
+<!-- PWA -->
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#2f7d32">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="WeLearn">
+<meta name="format-detection" content="telephone=no">
+
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--line:#e3e6ea;--pri:#2f7d32;--pri2:#256628;--txt:#20242a;--mut:#6b7280;--err:#c62828;--warn:#b26a00;--ok:#1b7f3b;--run:#1565c0}
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+  header{background:var(--pri);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header h1{font-size:16px;margin:0;font-weight:600}
+  header .sp{flex:1}
+  header .pill{background:rgba(255,255,255,.18);padding:3px 10px;border-radius:99px;font-size:12px}
+  header .pill-btn{background:rgba(255,255,255,.92);color:var(--pri);padding:5px 12px;border-radius:99px;font-size:12px;font-weight:600}
+  .tip{background:#fff8e1;border-bottom:1px solid #f0e0b0;color:#7a5c00;padding:10px 16px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  #chat-log{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto;margin-bottom:10px}
+  #chat-log:empty{display:none}
+  .msg{max-width:88%;padding:8px 12px;border-radius:10px;font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.55}
+  .msg.user{align-self:flex-end;background:#e3f0fb;color:#10426e}
+  .msg.ai{align-self:flex-start;background:#f0f3f6;color:var(--txt)}
+  .msg.ai.err{background:#fdeaea;color:var(--err)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .chip{background:#eef1f4;color:var(--txt);font-size:12px;padding:5px 10px;border-radius:99px}
+  .chip:hover{background:#e2e6ea}  .tip-x{margin-left:auto;background:#e8d9a8;color:#5c4600;padding:4px 10px;font-size:12px;border-radius:6px}
+  main{max-width:1080px;margin:0 auto;padding:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+  .card h2{font-size:14px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.02em}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  /* 标签和输入框绑成一组，窄屏换行时不会被拆开 */
+  .field{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  input,select,textarea,button{font:inherit;color:inherit}
+  input,select,textarea{border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff;min-width:0}
+  input:focus,select:focus,textarea:focus{outline:2px solid #cfe6d0;border-color:var(--pri)}
+  button{border:0;border-radius:8px;padding:8px 14px;background:var(--pri);color:#fff;cursor:pointer;white-space:nowrap}
+  button:hover{background:var(--pri2)}
+  button.ghost{background:#eef1f4;color:var(--txt)}
+  button.ghost:hover{background:#e2e6ea}
+  button.danger{background:#c62828}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.sm{padding:5px 10px;font-size:12px;border-radius:7px;margin-left:4px}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
+  td.ops{white-space:nowrap;text-align:right}
+  th.date,td.date{white-space:nowrap}
+  th{color:var(--mut);font-weight:600;font-size:12px}
+  tr.active{background:#f0f7f0}
+  .tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;background:#eef1f4;color:var(--mut);white-space:nowrap}
+  .tag.running{background:#e3f0fb;color:var(--run)}
+  .tag.done{background:#e6f4ea;color:var(--ok)}
+  .tag.error{background:#fdeaea;color:var(--err)}
+  .tag.stopped{background:#fdf3e2;color:var(--warn)}
+  .tag.stopping{background:#fdf3e2;color:var(--warn)}
+  .unit{border:1px solid var(--line);border-radius:8px;margin-bottom:8px;overflow:hidden}
+  .unit>.uh{padding:8px 10px;background:#fafbfc;display:flex;gap:8px;align-items:center;cursor:pointer}
+  .unit>.uh b{font-weight:600}
+  .unit .leaves{padding:4px 10px 8px 28px;display:none}
+  .unit.open .leaves{display:block}
+  .leaf{display:flex;gap:8px;align-items:flex-start;padding:3px 0;font-size:13px}
+  .leaf .dot{width:6px;height:6px;border-radius:99px;background:#cfd4da;margin-top:7px;flex:none}
+  .leaf.done .dot{background:var(--ok)}
+  .leaf.hide{opacity:.45}
+  #log{background:#11151a;color:#d7e0ea;border-radius:8px;padding:10px;height:300px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+  #log .info{color:#8fb8de}
+  #log .ok{color:#7ddc9a}
+  #log .err{color:#ff8a80}
+  #log .warn{color:#ffcc80}
+  #log .skip{color:#9aa7b4}
+  #log .done{color:#9aa7b4}
+  #log .run{color:#d7e0ea}
+  .muted{color:var(--mut);font-size:12px}
+  .sep{height:1px;background:var(--line);margin:12px 0}
+  details summary{cursor:pointer;color:var(--mut);font-size:13px}
+  textarea{width:100%;min-height:90px;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#20242a;color:#fff;padding:10px 16px;border-radius:8px;font-size:13px;opacity:0;transition:.25s;pointer-events:none;z-index:9}
+  .toast.show{opacity:.95}
+  @media(max-width:640px){
+    main{padding:10px 10px calc(20px + env(safe-area-inset-bottom))}
+    .card{padding:12px}
+    th:nth-child(2),td:nth-child(2){display:none}
+    #log{height:220px}
+    /* iOS 上输入框字号小于 16px 会自动放大页面，很难受 */
+    input,select,textarea{font-size:16px}
+    button{padding:10px 16px}
+    button.sm{padding:5px 8px;font-size:11px;margin-left:3px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>WeLearn 云端控制台</h1>
+  <span class="sp"></span>
+  <button id="install" class="pill-btn" hidden>安装到桌面</button>
+  <span class="pill" id="stat">连接中…</span>
+</header>
+
+<div id="ios-tip" class="tip" hidden>
+  在 Safari 里点底部 <b>分享</b> 图标 → <b>添加到主屏幕</b>，就能像 App 一样用
+  <button id="ios-tip-close" class="tip-x">知道了</button>
+</div>
+
+<main>
+  <section class="card" id="chat-card">
+    <h2>AI 助手</h2>
+    <div id="chat-log"></div>
+    <div class="row">
+      <input id="chat-input" placeholder="一句话：加账号 138xxxxxxxx 密码 xxx，课本《xxx》，作业刷 95 分" style="flex:1;min-width:160px">
+      <button id="chat-send">发送</button>
+    </div>
+    <div class="chips">
+      <button class="chip" data-t="有哪些账号">有哪些账号</button>
+      <button class="chip" data-t="停止 13800138000">停止某账号</button>
+      <button class="chip" data-t="加账号 13800138000 密码 abc123，课本《新视野第三册》，作业刷 95 分">示例：加号刷作业</button>
+    </div>
+  </section>  <section class="card">
+    <h2>添加账号</h2>
+    <form id="add-form" class="row">
+      <input id="f-user" placeholder="学号 / 手机号" autocomplete="username" required style="flex:2;min-width:150px">
+      <input id="f-pass" type="password" placeholder="密码" autocomplete="current-password" required style="flex:2;min-width:150px">
+      <input id="f-nick" placeholder="昵称（可选）" style="flex:1;min-width:100px">
+      <button type="submit">添加</button>
+    </form>
+    <div class="sep"></div>
+    <details>
+      <summary>批量导入（每行 <code>用户名,密码,昵称</code>，可直接粘贴 txt/csv 内容）</summary>
+      <div style="margin-top:8px">
+        <textarea id="bulk" placeholder="20230001,password1,张三&#10;20230002,password2,李四"></textarea>
+        <div class="row" style="margin-top:8px">
+          <button id="bulk-btn" class="ghost">导入</button>
+          <span class="muted">重复用户名会跳过</span>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>账号列表</h2>
+    <table>
+      <thead><tr><th>用户名</th><th>昵称</th><th class="date">添加</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody id="acc-body"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section class="card" id="work" hidden>
+    <h2 id="work-title">任务</h2>
+
+    <div class="row" style="margin-bottom:10px">
+      <select id="course" style="flex:2;min-width:200px"><option value="">— 先加载课程 —</option></select>
+      <button id="load-courses" class="ghost">加载课程</button>
+      <button id="load-units" class="ghost">加载章节</button>
+    </div>
+
+    <div class="row" style="margin-bottom:8px">
+      <button id="sel-all" class="ghost">全选</button>
+      <button id="sel-none" class="ghost">全不选</button>
+      <span class="muted" id="sel-info">已选 0 个章节</span>
+    </div>
+
+    <div id="tree"><div class="muted">选择课程后点「加载章节」</div></div>
+
+    <div class="sep"></div>
+
+    <div class="row" style="margin-bottom:10px">
+      <label class="muted">模式</label>
+      <select id="mode">
+        <option value="homework">刷作业</option>
+        <option value="time">刷时长</option>
+      </select>
+    </div>
+
+    <div class="row" id="hw-opts" style="margin-bottom:10px">
+      <label class="muted">正确率</label>
+      <select id="acc-mode">
+        <option value="fixed">固定</option>
+        <option value="random">随机</option>
+      </select>
+      <input id="acc-fixed" type="number" value="100" min="0" max="100" style="width:90px">
+      <span id="acc-range" hidden class="row" style="gap:4px">
+        <input id="acc-min" type="number" value="70" min="0" max="100" style="width:80px">
+        <span class="muted">~</span>
+        <input id="acc-max" type="number" value="100" min="0" max="100" style="width:80px">
+        <span class="muted">%</span>
+      </span>
+    </div>
+
+    <div class="row" id="time-opts" hidden style="margin-bottom:10px">
+      <span class="field"><label class="muted">总分钟</label>
+        <input id="t-min" type="number" value="1200" min="1" max="1200" style="width:90px"></span>
+      <span class="field"><label class="muted">±</label>
+        <input id="t-rand" type="number" value="0" min="0" style="width:80px"></span>
+      <span class="field"><label class="muted">并发</label>
+        <input id="t-conc" type="number" value="1" min="1" max="32" style="width:80px"></span>
+    </div>
+
+    <div class="row" style="margin-bottom:12px">
+      <button id="start">开始</button>
+      <button id="stop" class="danger" disabled>停止</button>
+      <span class="muted" id="task-hint"></span>
+    </div>
+
+    <div id="log"></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+
+  // 支持 ?token=xxx 自动登录（手机 App 首次启动用），读完立刻从地址栏抹掉
+  (function seedTokenFromQuery() {
+    try {
+      const q = new URLSearchParams(location.search);
+      const t = q.get("token");
+      if (t) {
+        localStorage.setItem("autowl_token", t.trim());
+        q.delete("token");
+        const rest = q.toString();
+        history.replaceState(null, "", location.pathname + (rest ? "?" + rest : ""));
+      }
+    } catch (e) { /* 忽略 */ }
+  })();
+
+  const state = {
+    token: localStorage.getItem("autowl_token") || "",
+    accounts: [],
+    current: null,        // 当前操作的账号
+    leaves: {},           // unitIdx -> [leaf dict]
+    unitsMeta: [],        // [{index, name}]
+    cid: "",
+    uid: "",
+    classid: "",
+    logOffset: 0,
+    poll: null,
+  };
+
+  // ---------------- 基础 ----------------
+
+  function toast(msg, ms = 2200) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("show"), ms);
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (state.token) headers["x-auth-token"] = state.token;
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+
+    let res;
+    try {
+      res = await fetch(path, Object.assign({}, opts, { headers }));
+    } catch (e) {
+      // 浏览器只会给 "Failed to fetch"，对用户没有信息量，换成能照做的提示
+      throw new Error("连不上服务：SSH 隧道可能已断开，或安全组没放行 8848");
+    }
+    if (res.status === 401) {
+      const t = prompt("需要访问令牌（AUTOWL_TOKEN）：");
+      if (t) {
+        state.token = t.trim();
+        localStorage.setItem("autowl_token", state.token);
+        return api(path, opts);
+      }
+      throw new Error("未授权");
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
+    if (!res.ok) {
+      const detail = (data && (data.detail || data.error)) || res.statusText;
+      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    }
+    return data;
+  }
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  /** ISO 时间 -> 本地「月-日」；没有就显示破折号 */
+  function fmtDate(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "—";
+    const p = (n) => String(n).padStart(2, "0");
+    const sep = window.innerWidth < 520 ? "/" : "-";
+    return `${p(d.getMonth() + 1)}${sep}${p(d.getDate())}`;
+  }
+
+  /** 完整时间，给 title 提示用 */
+  function fmtFull(iso) {
+    if (!iso) return "添加时间未知（旧数据）";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+         + `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  // ---------------- 账号列表 ----------------
+
+  async function refreshAccounts() {
+    try {
+      const data = await api("/api/accounts");
+      state.accounts = data.accounts || [];
+      renderAccounts();
+      $("stat").textContent = `账号 ${state.accounts.length} · 在线`;
+    } catch (e) {
+      $("stat").textContent = "连接失败";
+      $("acc-body").innerHTML = `<tr><td colspan="5" class="muted">${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  function renderAccounts() {
+    const body = $("acc-body");
+    if (!state.accounts.length) {
+      body.innerHTML = `<tr><td colspan="5" class="muted">还没有账号，先在上面添加</td></tr>`;
+      return;
+    }
+    body.innerHTML = state.accounts.map((a) => {
+      const st = a.task_status || "idle";
+      const label = { idle: "空闲", running: "运行中", stopping: "停止中", done: "已完成", stopped: "已停止", error: "出错" }[st] || st;
+      const active = state.current === a.username ? "active" : "";
+      return `<tr class="${active}">
+        <td><b>${esc(a.username)}</b></td>
+        <td class="muted">${esc(a.nickname || "-")}</td>
+        <td class="muted date" title="${esc(fmtFull(a.created_at))}">${esc(fmtDate(a.created_at))}</td>
+        <td><span class="tag ${esc(st)}">${esc(label)}</span></td>
+        <td class="ops">
+          <button class="ghost sm" data-act="open" data-u="${esc(a.username)}">操作</button>
+          <button class="ghost sm" data-act="login" data-u="${esc(a.username)}">测登录</button>
+          <button class="danger sm" data-act="del" data-u="${esc(a.username)}">删除</button>
+        </td>
+      </tr>`;
+    }).join("");
+  }
+
+  $("acc-body").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-act]");
+    if (!btn) return;
+    const { act, u } = btn.dataset;
+    try {
+      if (act === "open") return openAccount(u);
+      if (act === "login") {
+        btn.disabled = true;
+        const r = await api(`/api/accounts/${encodeURIComponent(u)}/login`, { method: "POST" });
+        toast(r.ok ? `登录成功：${r.message}` : `登录失败：${r.message}`, 3000);
+        btn.disabled = false;
+      }
+      if (act === "del") {
+        if (!confirm(`删除账号 ${u}？`)) return;
+        await api(`/api/accounts/${encodeURIComponent(u)}`, { method: "DELETE" });
+        if (state.current === u) closeWork();
+        toast("已删除");
+        refreshAccounts();
+      }
+    } catch (e) { toast(e.message, 3500); }
+  });
+
+  // ---------------- 添加 / 导入 ----------------
+
+  $("add-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const username = $("f-user").value.trim();
+    const password = $("f-pass").value;
+    const nickname = $("f-nick").value.trim();
+    if (!username || !password) return toast("用户名和密码必填");
+    try {
+      await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
+      $("f-user").value = ""; $("f-pass").value = ""; $("f-nick").value = "";
+      toast("已添加");
+      refreshAccounts();
+    } catch (e) { toast(e.message, 3500); }
+  });
+
+  $("bulk-btn").addEventListener("click", async () => {
+    const text = $("bulk").value;
+    if (!text.trim()) return toast("先粘贴内容");
+    try {
+      const r = await api("/api/accounts/import", { method: "POST", body: JSON.stringify({ text }) });
+      toast(`新增 ${r.added} 个，跳过 ${r.skipped} 个`, 3000);
+      if (r.added) $("bulk").value = "";
+      refreshAccounts();
+    } catch (e) { toast(e.message, 3500); }
+  });
+
+  // ---------------- 工作区 ----------------
+
+  function closeWork() {
+    state.current = null;
+    state.cid = ""; state.uid = ""; state.classid = "";
+    state.leaves = {}; state.unitsMeta = [];
+    state.logOffset = 0;
+    if (state.poll) { clearInterval(state.poll); state.poll = null; }
+    $("work").hidden = true;
+    renderAccounts();
+  }
+
+  async function openAccount(username) {
+    state.current = username;
+    state.logOffset = 0;
+    $("work").hidden = false;
+    const acc = state.accounts.find((x) => x.username === username);
+    const added = acc && acc.created_at ? `（${fmtDate(acc.created_at)} 添加）` : "";
+    $("work-title").textContent = `任务 · ${username}${added}`;
+    $("log").innerHTML = "";
+    $("tree").innerHTML = `<div class="muted">选择课程后点「加载章节」</div>`;
+    $("course").innerHTML = `<option value="">— 先加载课程 —</option>`;
+    renderAccounts();
+    await loadCourses();
+    startPolling();
+  }
+
+  async function loadCourses() {
+    const u = state.current;
+    if (!u) return;
+    try {
+      const r = await api(`/api/accounts/${encodeURIComponent(u)}/courses`);
+      const list = r.courses || [];
+      $("course").innerHTML = list.length
+        ? list.map((c) => `<option value="${esc(c.cid)}">${esc(c.name || c.cid)}</option>`).join("")
+        : `<option value="">— 没有课程 —</option>`;
+      if (list.length) {
+        state.cid = String(list[0].cid);
+        await loadUnits();
+      }
+    } catch (e) { toast("加载课程失败：" + e.message, 4000); }
+  }
+
+  $("load-courses").addEventListener("click", loadCourses);
+
+  $("course").addEventListener("change", () => {
+    state.cid = $("course").value;
+    state.leaves = {}; state.unitsMeta = [];
+    $("tree").innerHTML = `<div class="muted">点「加载章节」拉取本课程单元</div>`;
+  });
+
+  async function loadUnits() {
+    const u = state.current, cid = $("course").value || state.cid;
+    if (!u || !cid) return toast("先选择课程");
+    state.cid = String(cid);
+    $("tree").innerHTML = `<div class="muted">正在拉取单元与章节…</div>`;
+    let d;
+    try {
+      d = await api(`/api/accounts/${encodeURIComponent(u)}/units?cid=${encodeURIComponent(cid)}`);
+    } catch (e) {
+      $("tree").innerHTML = `<div class="muted">拉取失败：${esc(e.message)}</div>`;
+      return;
+    }
+    state.uid = String(d.uid || "");
+    state.classid = String(d.classid || "");
+    state.unitsMeta = (d.units || []).map((x, i) => ({ index: i, name: x.name || x.unitname || `单元 ${i + 1}` }));
+    state.leaves = {};
+    for (const [k, v] of Object.entries(d.leaves_by_unit || {})) state.leaves[k] = v;
+    try {
+      renderTree();
+    } catch (e) {
+      // 数据拿到了但渲染炸了，跟「拉取失败」分开报，方便定位
+      $("tree").innerHTML = `<div class="muted">渲染失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  $("load-units").addEventListener("click", loadUnits);
+
+  function renderTree() {
+    if (!state.unitsMeta.length) {
+      $("tree").innerHTML = `<div class="muted">这门课没有单元</div>`;
+      return;
+    }
+    $("tree").innerHTML = state.unitsMeta.map((u) => {
+      const leaves = state.leaves[String(u.index)];
+      const failed = leaves === null || leaves === undefined;
+      const items = failed ? [] : leaves;
+      const visible = items.filter((l) => l.isvisible !== "false").length;
+      const body = failed
+        ? `<div class="leaf hide"><span class="dot"></span><span>章节拉取失败，勾选本单元将按整单元处理</span></div>`
+        : items.map((l, j) => {
+            const loc = l.location || l.name || `章节 ${j + 1}`;
+            // 平台用 iscomplete 里是否含「未」表示未完成；JS 里必须用 includes，不能用 in
+            const done = !String(l.iscomplete || "").includes("未");
+            const hidden = l.isvisible === "false";
+            return `<label class="leaf ${done ? "done" : ""} ${hidden ? "hide" : ""}">
+              <input type="checkbox" class="leaf-cb" data-u="${u.index}" data-j="${j}" ${hidden ? "" : ""}>
+              <span class="dot"></span><span>${esc(loc)}${done ? " · 已完成" : ""}${hidden ? " · 不可见" : ""}</span>
+            </label>`;
+          }).join("");
+      return `<div class="unit" data-u="${u.index}">
+        <div class="uh">
+          <input type="checkbox" class="unit-cb" data-u="${u.index}">
+          <b>${esc(u.name)}</b>
+          <span class="muted">${failed ? "拉取失败" : `${visible} 个可见章节`}</span>
+        </div>
+        <div class="leaves">${body}</div>
+      </div>`;
+    }).join("");
+
+    $("tree").querySelectorAll(".uh").forEach((h) => {
+      h.addEventListener("click", (ev) => {
+        if (ev.target.tagName === "INPUT") return;
+        h.parentElement.classList.toggle("open");
+      });
+    });
+    $("tree").querySelectorAll(".unit-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const unit = cb.closest(".unit");
+        unit.querySelectorAll(".leaf-cb").forEach((c) => { c.checked = cb.checked; });
+        updateSelInfo();
+      });
+    });
+    $("tree").querySelectorAll(".leaf-cb").forEach((cb) => {
+      cb.addEventListener("change", updateSelInfo);
+    });
+    updateSelInfo();
+  }
+
+  function collectSelection() {
+    const chapters = [], units = [];
+    $("tree").querySelectorAll(".unit").forEach((unitEl) => {
+      const unitCb = unitEl.querySelector(".unit-cb");
+      if (!unitCb || !unitCb.checked) return;
+      const idx = Number(unitEl.dataset.u);
+      const picked = [];
+      unitEl.querySelectorAll(".leaf-cb").forEach((cb) => {
+        if (!cb.checked) return;
+        const arr = state.leaves[String(idx)];
+        const j = Number(cb.dataset.j);
+        if (arr && arr[j]) picked.push(arr[j]);
+      });
+      if (picked.length) chapters.push(...picked);
+      else units.push(idx);   // 勾了单元但没勾具体章节 → 整单元兜底
+    });
+    return { chapters, units };
+  }
+
+  function updateSelInfo() {
+    const { chapters, units } = collectSelection();
+    const visible = chapters.filter((c) => c.isvisible !== "false").length;
+    let txt = `已选 ${visible} 个章节`;
+    if (chapters.length !== visible) txt += `（${chapters.length - visible} 个不可见会跳过）`;
+    if (units.length) txt += `，${units.length} 个单元按整单元处理`;
+    $("sel-info").textContent = txt;
+  }
+
+  $("sel-all").addEventListener("click", () => {
+    $("tree").querySelectorAll(".unit-cb").forEach((cb) => {
+      cb.checked = true;
+      cb.closest(".unit").querySelectorAll(".leaf-cb").forEach((c) => { c.checked = true; });
+    });
+    updateSelInfo();
+  });
+  $("sel-none").addEventListener("click", () => {
+    $("tree").querySelectorAll(".unit-cb").forEach((cb) => { cb.checked = false; });
+    $("tree").querySelectorAll(".leaf-cb").forEach((cb) => { cb.checked = false; });
+    updateSelInfo();
+  });
+
+  // ---------------- 参数 ----------------
+
+  $("mode").addEventListener("change", () => {
+    const isTime = $("mode").value === "time";
+    $("hw-opts").hidden = isTime;
+    $("time-opts").hidden = !isTime;
+    $("start").textContent = isTime ? "开始刷时长" : "开始刷作业";
+  });
+
+  $("acc-mode").addEventListener("change", () => {
+    const rand = $("acc-mode").value === "random";
+    $("acc-fixed").hidden = rand;
+    $("acc-range").hidden = !rand;
+  });
+
+  // ---------------- 启动 / 停止 ----------------
+
+  $("start").addEventListener("click", async () => {
+    const u = state.current;
+    if (!u) return toast("先选账号");
+    if (!state.cid) return toast("先选课程");
+    const { chapters, units } = collectSelection();
+    if (!chapters.length && !units.length) return toast("至少勾选一个章节或单元");
+
+    const mode = $("mode").value;
+    const body = {
+      mode,
+      cid: state.cid,
+      uid: state.uid || null,
+      classid: state.classid || null,
+      chapters: chapters.length ? chapters : null,
+      units: units.length ? units : null,
+    };
+    if (mode === "homework") {
+      if ($("acc-mode").value === "random") {
+        body.accuracy_range = [Number($("acc-min").value), Number($("acc-max").value)];
+      } else {
+        body.accuracy = Number($("acc-fixed").value);
+      }
+    } else {
+      body.total_minutes = Number($("t-min").value);
+      body.random_range = Number($("t-rand").value);
+      body.concurrency = Number($("t-conc").value);
+    }
+
+    $("start").disabled = true;
+    try {
+      await api(`/api/accounts/${encodeURIComponent(u)}/run`, { method: "POST", body: JSON.stringify(body) });
+      state.logOffset = 0;
+      $("log").innerHTML = "";
+      $("stop").disabled = false;
+      toast("任务已启动");
+      startPolling();
+      refreshAccounts();
+    } catch (e) {
+      toast(e.message, 4000);
+      $("start").disabled = false;
+    }
+  });
+
+  $("stop").addEventListener("click", async () => {
+    if (!state.current) return;
+    // 立刻给反馈，不等下一次轮询（轮询间隔 900ms，按钮会显得迟钝）
+    $("stop").disabled = true;
+    $("task-hint").textContent = "正在停止…";
+    try {
+      await api(`/api/accounts/${encodeURIComponent(state.current)}/stop`, { method: "POST" });
+      toast("已请求停止");
+      pollTask();          // 马上拉一次状态
+    } catch (e) {
+      toast(e.message, 3500);
+      $("stop").disabled = false;
+      $("task-hint").textContent = "";
+    }
+  });
+
+  // ---------------- 轮询日志 ----------------
+
+  function appendLogs(logs) {
+    if (!logs || !logs.length) return;
+    const box = $("log");
+    const frag = document.createDocumentFragment();
+    for (const l of logs) {
+      const span = document.createElement("span");
+      span.className = "line " + (l.level || "info");
+      span.textContent = l.msg + "\n";
+      frag.appendChild(span);
+    }
+    box.appendChild(frag);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function startPolling() {
+    if (state.poll) return;
+    state.poll = setInterval(pollTask, 900);
+    pollTask();
+  }
+
+  async function pollTask() {
+    const u = state.current;
+    if (!u) return;
+    try {
+      const t = await api(`/api/accounts/${encodeURIComponent(u)}/task?offset=${state.logOffset}`);
+      appendLogs(t.logs);
+      state.logOffset = t.log_total || state.logOffset;
+
+      const running = t.status === "running" || t.status === "stopping";
+      $("start").disabled = running;
+      $("stop").disabled = !(t.status === "running");
+      $("task-hint").textContent = {
+        idle: "", running: "运行中…", stopping: "停止中…",
+        done: t.result ? `完成：成功 ${t.result.way1_succeed}，失败 ${t.result.way1_failed}` : "已完成",
+        stopped: "已停止", error: `出错：${t.error || ""}`,
+      }[t.status] || "";
+
+      if (!running && t.status !== "idle") refreshAccounts();
+    } catch (e) {
+      // 轮询失败不打断页面
+    }
+  }
+
+  // ---------------- 启动 ----------------
+
+  refreshAccounts();
+
+  // 心跳：让顶部状态永远反映真实连通性，避免「显示在线但请求全失败」
+  async function heartbeat() {
+    try {
+      const r = await fetch("/health", { cache: "no-store" });
+      if (!r.ok) throw new Error();
+      const d = await r.json();
+      $("stat").textContent = `账号 ${d.accounts} · 在线`;
+    } catch {
+      $("stat").textContent = "连接已断开";
+    }
+  }
+  setInterval(heartbeat, 5000);
+  heartbeat();
+
+  // ---------------- AI 助手 ----------------
+
+  const chatHistory = [];
+
+  function addMsg(role, text, isErr) {
+    const el = document.createElement("div");
+    el.className = "msg " + (role === "user" ? "user" : "ai") + (isErr ? " err" : "");
+    el.textContent = text;
+    $("chat-log").appendChild(el);
+    $("chat-log").scrollTop = $("chat-log").scrollHeight;
+    return el;
+  }
+
+  async function sendChat(raw) {
+    const text = (raw || "").trim();
+    if (!text) return;
+    addMsg("user", text);
+    $("chat-input").value = "";
+    $("chat-send").disabled = true;
+    const thinking = addMsg("ai", "思考中…");
+    try {
+      const r = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: text, history: chatHistory.slice(-6) }),
+      });
+      thinking.remove();
+      addMsg("ai", r.reply || "(无回复)");
+      chatHistory.push({ role: "user", content: text }, { role: "assistant", content: r.reply || "" });
+      if (r.started) {
+        await refreshAccounts();
+        if (r.username) await openAccount(r.username);
+      }
+    } catch (e) {
+      thinking.remove();
+      addMsg("ai", e.message, true);
+    } finally {
+      $("chat-send").disabled = false;
+      $("chat-input").focus();
+    }
+  }
+
+  $("chat-send").addEventListener("click", () => sendChat($("chat-input").value));
+  $("chat-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendChat($("chat-input").value);
+    }
+  });
+  document.querySelectorAll(".chip").forEach((b) => {
+    b.addEventListener("click", () => {
+      $("chat-input").value = b.dataset.t;
+      $("chat-input").focus();
+    });
+  });
+
+  // ---------------- PWA：安装到桌面 ----------------
+  const isStandalone =
+    window.matchMedia("(display-mode: standalone)").matches ||
+    window.navigator.standalone === true;
+
+  // Android / 桌面 Chrome：能弹原生安装框就显示按钮
+  let deferredPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    $("install").hidden = false;
+  });
+  $("install").addEventListener("click", async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    try {
+      const choice = await deferredPrompt.userChoice;
+      if (choice.outcome === "accepted") $("install").hidden = true;
+    } catch (e) { /* 忽略 */ }
+    deferredPrompt = null;
+  });
+  window.addEventListener("appinstalled", () => { $("install").hidden = true; });
+
+  // iOS Safari 不会触发 beforeinstallprompt，只能提示手动操作
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (isIOS && !isStandalone && !localStorage.getItem("awl_ios_tip_closed")) {
+    $("ios-tip").hidden = false;
+  }
+  $("ios-tip-close").addEventListener("click", () => {
+    $("ios-tip").hidden = true;
+    localStorage.setItem("awl_ios_tip_closed", "1");
+  });
+
+  // Service Worker：HTTPS 或 localhost 下才注册得成功，http 下静默失败
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/service-worker.js").catch(() => {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
