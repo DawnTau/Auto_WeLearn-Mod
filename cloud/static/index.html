@@ -33,9 +33,13 @@
   .msg.user{align-self:flex-end;background:#e3f0fb;color:#10426e}
   .msg.ai{align-self:flex-start;background:#f0f3f6;color:var(--txt)}
   .msg.ai.err{background:#fdeaea;color:var(--err)}
+  .msg-img{max-width:100%;border-radius:8px;margin-bottom:6px;display:block}
   .chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
   .chip{background:#eef1f4;color:var(--txt);font-size:12px;padding:5px 10px;border-radius:99px}
-  .chip:hover{background:#e2e6ea}  .tip-x{margin-left:auto;background:#e8d9a8;color:#5c4600;padding:4px 10px;font-size:12px;border-radius:6px}
+  .chip:hover{background:#e2e6ea}
+  .preview{position:relative;display:inline-block;margin-bottom:8px}
+  .preview img{max-height:120px;max-width:100%;border-radius:8px;border:1px solid var(--line);display:block}
+  .preview button{position:absolute;top:-6px;right:-6px;width:22px;height:22px;padding:0;border-radius:99px;background:#c62828;font-size:14px;line-height:1}  .tip-x{margin-left:auto;background:#e8d9a8;color:#5c4600;padding:4px 10px;font-size:12px;border-radius:6px}
   main{max-width:1080px;margin:0 auto;padding:14px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
   .card h2{font-size:14px;margin:0 0 10px;color:var(--mut);font-weight:600;letter-spacing:.02em}
@@ -120,10 +124,16 @@
   <section class="card" id="chat-card">
     <h2>AI 助手</h2>
     <div id="chat-log"></div>
+    <div id="chat-preview" class="preview" hidden>
+      <img id="chat-preview-img" alt="待发送图片">
+      <button id="chat-preview-x" title="移除">×</button>
+    </div>
     <div class="row">
-      <input id="chat-input" placeholder="一句话：加账号 138xxxxxxxx 密码 xxx，课本《xxx》，作业刷 95 分" style="flex:1;min-width:160px">
+      <input id="chat-input" placeholder="一句话，或发一张课本截图" style="flex:1;min-width:160px">
+      <button id="chat-image-btn" class="ghost" title="发图片（也可以直接粘贴）">图片</button>
       <button id="chat-send">发送</button>
     </div>
+    <input type="file" id="chat-file" accept="image/*" hidden>
     <div class="chips">
       <button class="chip" data-t="有哪些账号">有哪些账号</button>
       <button class="chip" data-t="停止 13800138000">停止某账号</button>
@@ -808,30 +818,112 @@
 
   const chatHistory = [];
 
-  function addMsg(role, text, isErr) {
+  function addMsg(role, text, isErr, imageData) {
     const el = document.createElement("div");
     el.className = "msg " + (role === "user" ? "user" : "ai") + (isErr ? " err" : "");
-    el.textContent = text;
+    if (imageData) {
+      const img = document.createElement("img");
+      img.src = imageData;
+      img.className = "msg-img";
+      img.alt = "图片";
+      el.appendChild(img);
+    }
+    if (text) {
+      const span = document.createElement("div");
+      span.textContent = text;
+      el.appendChild(span);
+    }
     $("chat-log").appendChild(el);
     $("chat-log").scrollTop = $("chat-log").scrollHeight;
     return el;
   }
 
+  // ---- 聊天图片 ----
+  let chatImage = null;
+
+  function setChatImage(dataUrl) {
+    chatImage = dataUrl || null;
+    if (chatImage) {
+      $("chat-preview-img").src = chatImage;
+      $("chat-preview").hidden = false;
+    } else {
+      $("chat-preview").hidden = true;
+      $("chat-preview-img").removeAttribute("src");
+    }
+  }
+
+  /** 读文件 → 缩到 1280px 内 → JPEG 压缩，避免一次发几 MB */
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        const MAX = 1280;
+        let w = img.naturalWidth, h = img.naturalHeight;
+        if (w > MAX || h > MAX) {
+          const s = Math.min(MAX / w, MAX / h);
+          w = Math.round(w * s); h = Math.round(h * s);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(objUrl);
+        let q = 0.8;
+        let out = canvas.toDataURL("image/jpeg", q);
+        while (out.length > 2_500_000 && q > 0.4) {
+          q -= 0.15;
+          out = canvas.toDataURL("image/jpeg", q);
+        }
+        resolve(out);
+      };
+      img.onerror = () => { URL.revokeObjectURL(objUrl); reject(new Error("图片读不出来")); };
+      img.src = objUrl;
+    });
+  }
+
+  $("chat-image-btn").addEventListener("click", () => $("chat-file").click());
+  $("chat-file").addEventListener("change", async (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!f) return;
+    try { setChatImage(await fileToDataUrl(f)); } catch (e) { toast(e.message, 3000); }
+  });
+  $("chat-preview-x").addEventListener("click", () => setChatImage(null));
+
+  // 直接 Ctrl+V 粘截图
+  $("chat-input").addEventListener("paste", async (ev) => {
+    const items = [...((ev.clipboardData && ev.clipboardData.items) || [])];
+    const hit = items.find((x) => x.type && x.type.startsWith("image/"));
+    if (!hit) return;
+    ev.preventDefault();
+    const f = hit.getAsFile();
+    if (!f) return;
+    try { setChatImage(await fileToDataUrl(f)); } catch (e) { toast(e.message, 3000); }
+  });
+
   async function sendChat(raw) {
     const text = (raw || "").trim();
-    if (!text) return;
-    addMsg("user", text);
+    const img = chatImage;
+    if (!text && !img) return;
+
+    addMsg("user", text || "（图片）", false, img);
     $("chat-input").value = "";
+    setChatImage(null);
     $("chat-send").disabled = true;
-    const thinking = addMsg("ai", "思考中…");
+    const thinking = addMsg("ai", img ? "看图识别中…" : "思考中…");
     try {
+      const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-6) };
+      if (img) payload.image = img;
       const r = await api("/api/chat", {
         method: "POST",
-        body: JSON.stringify({ message: text, history: chatHistory.slice(-6) }),
+        body: JSON.stringify(payload),
       });
       thinking.remove();
       addMsg("ai", r.reply || "(无回复)");
-      chatHistory.push({ role: "user", content: text }, { role: "assistant", content: r.reply || "" });
+      chatHistory.push({ role: "user", content: text || "（发了图片）" }, { role: "assistant", content: r.reply || "" });
       if (r.started) {
         await refreshAccounts();
         if (r.username) await openAccount(r.username);

@@ -504,6 +504,7 @@ def task_state(username: str, offset: int = 0):
 class ChatBody(BaseModel):
     message: str
     history: Optional[List[dict]] = None
+    image: Optional[str] = None      # data:image/xxx;base64,...  多模态识别用
 
 
 HELP_TEXT = (
@@ -524,7 +525,14 @@ def _chat_reply(text: str, plan: dict, engine: str, started: bool = False, extra
 
 @app.post("/api/chat", dependencies=[Depends(check_auth)])
 def chat(body: ChatBody):
-    plan, engine = assistant.parse(body.message, body.history)
+    image = (body.image or "").strip() or None
+    if image:
+        if not image.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="图片格式不对，需要 data:image/...;base64,...")
+        if len(image) > 8_000_000:
+            raise HTTPException(status_code=413, detail="图片太大，前端会先压缩，超过 8MB 请重试")
+
+    plan, engine = assistant.parse(body.message, body.history, image)
     action = plan["action"]
     username = plan["username"]
 
@@ -549,6 +557,16 @@ def chat(body: ChatBody):
         return _chat_reply(f"已让 {username} 停止，1 秒内生效。", plan, engine)
 
     if action == "unknown" or not username:
+        # 图里认出了课本但没给账号：先把识别结果报给用户，再要账号
+        hints = plan.get("course_hints") or []
+        if hints:
+            listing = "\n".join("· " + h for h in hints)
+            return _chat_reply(
+                f"识别到 {len(hints)} 本课本：\n{listing}\n\n"
+                "要给哪个账号刷？把手机号发我，例如：\n"
+                f"给 13800138000 刷这些，时长 600 分钟",
+                plan, engine,
+            )
         return _chat_reply(HELP_TEXT, plan, engine)
 
     # ---- 加账号 ----

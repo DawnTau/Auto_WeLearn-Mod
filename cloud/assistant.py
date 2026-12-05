@@ -46,6 +46,8 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 用户：帮我加个号 13800138000 密码 abc123，新视野第三册，作业刷 95 分
 输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hints":["新视野第三册"],"mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加并刷作业，正确率 95%"}
 
+用户可能同时发一张图片（课本封面、课程列表截图、教务系统页面）。图里的课本名同样要抽到 course_hints 里。
+
 用户：给 13800138000 把新视野第三册和视听说都刷 800 分钟
 输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"reply":"两本各刷 800 分钟"}
 """
@@ -75,7 +77,7 @@ def _loads_loose(text: str) -> dict:
     raise ValueError("模型没有返回 JSON")
 
 
-def parse_with_llm(message: str, history: Optional[List[dict]] = None) -> dict:
+def parse_with_llm(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None) -> dict:
     """注意：agent2api 这类网关会把 system 消息丢掉，所以指令必须塞进 user。
 
     实测：system 里放暗号模型不认；改成单条 user 后能稳定输出 JSON。
@@ -91,12 +93,21 @@ def parse_with_llm(message: str, history: Optional[List[dict]] = None) -> dict:
     # 推理模型偶尔会返回空 content，重试两次再放弃
     for _attempt in range(2):
         try:
+            # 有图就发多模态内容：text + image_url
+            if image:
+                user_content = [
+                    {"type": "text", "text": payload},
+                    {"type": "image_url", "image_url": {"url": image}},
+                ]
+            else:
+                user_content = payload
+
             resp = requests.post(
                 f"{LLM_BASE}/chat/completions",
                 headers={"Authorization": f"Bearer {LLM_KEY}", "Content-Type": "application/json"},
                 json={
                     "model": LLM_MODEL,
-                    "messages": [{"role": "user", "content": payload}],
+                    "messages": [{"role": "user", "content": user_content}],
                     "temperature": 0,
                     "max_tokens": 900,
                     "response_format": {"type": "json_object"},
@@ -286,14 +297,22 @@ def _normalize(plan: dict) -> dict:
     }
 
 
-def parse(message: str, history: Optional[List[dict]] = None) -> Tuple[dict, str]:
-    """返回 (plan, 解析器名)。LLM 挂了自动退回规则解析。"""
+def parse(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None) -> Tuple[dict, str]:
+    """返回 (plan, 解析器名)。LLM 挂了自动退回规则解析。
+
+    带图时必须走 LLM——规则解析读不了图。
+    """
     if llm_available():
         try:
-            return parse_with_llm(message, history), "llm"
-        except Exception:
-            pass
-    return parse_fallback(message), "rule"
+            return parse_with_llm(message, history, image), "llm"
+        except Exception as exc:
+            # 别静默吞掉，出问题要能在服务日志里看到
+            print(f"[assistant] LLM 解析失败，退回规则：{type(exc).__name__}: {exc}", flush=True)
+    plan = parse_fallback(message)
+    if image and not plan["course_hints"]:
+        plan["action"] = "unknown"
+        plan["reply"] = "看图需要大模型，现在没连上，请直接把课本名打出来"
+    return plan, "rule"
 
 
 # --------------------------------------------------------------------------- #
