@@ -377,17 +377,17 @@ def _launch_task(
     username: str,
     client: WeLearnClient,
     mode: str,
-    cid: str,
-    uid: str,
-    classid: str,
-    chapters: Optional[List[dict]],
-    units: Optional[List[int]],
+    plans: List[dict],
     accuracy=100,
     total_minutes: int = 1200,
     random_range: int = 0,
     concurrency: int = 1,
 ) -> Task:
-    """起一个任务线程。调用方负责先确认该账号没有在跑。"""
+    """起一个任务线程，按顺序跑完 plans 里的每一本书。
+
+    plans 每项：{"cid","uid","classid","name","chapters","units"}
+    同一账号串行跑多本，不并发——同账号并发容易被平台风控。
+    """
     task = _task(username)
     task.mode = mode
     task.status = "running"
@@ -400,26 +400,40 @@ def _launch_task(
         task.logs.clear()
 
     def work() -> None:
+        agg = {"way1_succeed": 0, "way1_failed": 0, "way2_succeed": 0, "way2_failed": 0}
         try:
-            if mode == "time":
-                result = runner.run_time(
-                    client, cid, uid, classid,
-                    chapters=chapters, units=units,
-                    total_minutes=total_minutes,
-                    random_range=random_range,
-                    concurrency=concurrency,
-                    log=task.log, stop=task.stop_token,
-                )
-            else:
-                result = runner.run_homework(
-                    client, cid, uid, classid,
-                    chapters=chapters, units=units,
-                    accuracy=accuracy,
-                    log=task.log, stop=task.stop_token,
-                )
-            task.result = result
+            total = len(plans)
+            for idx, p in enumerate(plans):
+                if task.stop_token.stopped:
+                    break
+                if total > 1:
+                    name = p.get("name") or p["cid"]
+                    cnt = len(p.get("chapters") or [])
+                    task.log("info", f"=== [{idx + 1}/{total}] 《{name}》{cnt} 个章节 ===")
+
+                if mode == "time":
+                    res = runner.run_time(
+                        client, p["cid"], p["uid"], p["classid"],
+                        chapters=p.get("chapters"), units=p.get("units"),
+                        total_minutes=total_minutes,
+                        random_range=random_range,
+                        concurrency=concurrency,
+                        log=task.log, stop=task.stop_token,
+                    )
+                else:
+                    res = runner.run_homework(
+                        client, p["cid"], p["uid"], p["classid"],
+                        chapters=p.get("chapters"), units=p.get("units"),
+                        accuracy=accuracy,
+                        log=task.log, stop=task.stop_token,
+                    )
+
+                for k in agg:
+                    agg[k] += res.get(k, 0)
+
+            task.result = agg
             task.status = "stopped" if task.stop_token.stopped else "done"
-            task.log("info", f"任务结束：{result}")
+            task.log("info", f"任务结束：{agg}")
         except Exception as exc:
             task.error = str(exc)
             task.status = "error"
@@ -453,8 +467,11 @@ def run_task(username: str, body: RunBody):
     accuracy = body.accuracy_range if body.accuracy_range else body.accuracy
 
     _launch_task(
-        username, client, body.mode, body.cid, uid, classid,
-        body.chapters, body.units,
+        username, client, body.mode,
+        [{
+            "cid": body.cid, "uid": uid, "classid": classid, "name": "",
+            "chapters": body.chapters, "units": body.units,
+        }],
         accuracy=accuracy,
         total_minutes=body.total_minutes,
         random_range=body.random_range,
@@ -565,62 +582,83 @@ def chat(body: ChatBody):
     if not ok or not courses:
         return _chat_reply(f"拉课程失败：{msg}", plan, engine)
 
-    course = assistant.match_course(courses, plan["course_hint"])
-    if not course:
+    hints = plan.get("course_hints") or []
+    if not hints:
         names = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:12])
-        return _chat_reply(
-            f"没匹配到「{plan['course_hint']}」，这个账号有这些课：\n{names}\n换个说法再试一次。",
-            plan, engine,
-        )
+        return _chat_reply(f"没说刷哪本书。这个账号有这些课：\n{names}", plan, engine)
 
-    cid = str(course.get("cid"))
-    ok, info, msg = client.get_course_info(cid)
-    if not ok:
-        return _chat_reply(f"读课程信息失败：{msg}", plan, engine)
-    uid, classid = info["uid"], info["classid"]
+    # 逐本匹配 + 拉章节；能用的放进 plans，其余记到 unmatched
+    plans: List[dict] = []
+    unmatched: List[str] = []
+    for hint in hints:
+        course = assistant.match_course(courses, hint)
+        if not course:
+            unmatched.append(hint)
+            continue
 
-    ok, data, msg = runner.list_units(client, cid)
-    if not ok:
-        return _chat_reply(f"拉章节失败：{msg}", plan, engine)
+        cid = str(course.get("cid"))
+        cname = course.get("name") or cid
 
-    chapters: List[dict] = []
-    for leaves in (data.get("leaves_by_unit") or {}).values():
-        for ch in (leaves or []):
-            if ch.get("isvisible") != "false":
-                chapters.append(ch)
+        ok, info, msg = client.get_course_info(cid)
+        if not ok:
+            unmatched.append(f"{hint}（读课程信息失败：{msg}）")
+            continue
 
-    if not chapters:
-        return _chat_reply(f"《{course.get('name')}》没有可刷的章节。", plan, engine)
+        ok, data, msg = runner.list_units(client, cid)
+        if not ok:
+            unmatched.append(f"{hint}（拉章节失败：{msg}）")
+            continue
 
-    course_name = course.get("name") or cid
+        chapters: List[dict] = []
+        for leaves in (data.get("leaves_by_unit") or {}).values():
+            for ch in (leaves or []):
+                if ch.get("isvisible") != "false":
+                    chapters.append(ch)
+        if not chapters:
+            unmatched.append(f"{hint}（没有可刷章节）")
+            continue
+
+        plans.append({
+            "cid": cid, "uid": info["uid"], "classid": info["classid"],
+            "name": cname, "chapters": chapters, "units": None,
+        })
+
+    if not plans:
+        names = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:12])
+        prefix = ("没匹配到：" + "、".join(unmatched) + "\n") if unmatched else "一本都没匹配上。\n"
+        return _chat_reply(prefix + f"这个账号有这些课：\n{names}\n换个说法再试一次。", plan, engine)
+
     mode = plan["mode"] or "homework"
 
     if mode == "time":
         requested = plan["duration_minutes"] or 1200
-        budget = assistant.plan_time_budget(requested, len(chapters))
-        notes.append(
-            f"《{course_name}》{len(chapters)} 个章节，"
-            f"每节 {budget['per_course']} 秒，实际总时长 {budget['effective_minutes']} 分钟"
-        )
-        if budget["capped"]:
-            notes.append(f"（你要的 {requested} 分钟超了平台 1800 秒/节上限，已自动压到 {budget['effective_minutes']} 分钟）")
+        parts = []
+        capped_any = False
+        for p in plans:
+            b = assistant.plan_time_budget(requested, len(p["chapters"]))
+            capped_any = capped_any or b["capped"]
+            parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
+        notes.append(f"{len(plans)} 本，每本 {requested} 分钟：" + "；".join(parts))
+        if capped_any:
+            notes.append("有课本单节超了平台 1800 秒上限，已自动压缩")
         _launch_task(
-            username, client, "time", cid, uid, classid,
-            chapters, None,
-            total_minutes=int(budget["effective_minutes"]) or 1,
-            random_range=0, concurrency=1,
+            username, client, "time", plans,
+            total_minutes=requested, random_range=0, concurrency=1,
         )
     else:
         accuracy = plan["accuracy"] if plan["accuracy"] is not None else 100
-        notes.append(f"《{course_name}》{len(chapters)} 个章节，刷作业，正确率 {accuracy}%")
-        _launch_task(
-            username, client, "homework", cid, uid, classid,
-            chapters, None,
-            accuracy=accuracy,
+        notes.append(
+            f"{len(plans)} 本，刷作业，正确率 {accuracy}%：" +
+            "、".join(f"《{p['name']}》{len(p['chapters'])} 节" for p in plans)
         )
+        _launch_task(username, client, "homework", plans, accuracy=accuracy)
 
-    return _chat_reply("；".join(notes) + "。\n任务已启动，进度看下面日志。", plan, engine, started=True,
-                       extra={"username": username, "course": course_name})
+    if unmatched:
+        notes.append("未匹配：" + "、".join(unmatched))
+
+    return _chat_reply("；".join(notes) + "。\n任务已启动，进度看下面日志。", plan, engine,
+                       started=True,
+                       extra={"username": username, "courses": [p["name"] for p in plans]})
 
 
 # --------------------------------------------------------------------------- #

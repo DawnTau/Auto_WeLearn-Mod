@@ -32,22 +32,22 @@ MAX_SECONDS_PER_COURSE = 1800
 SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户的话解析成 JSON，只输出 JSON，不要解释。
 
 字段：
-  action       "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
-               | "stop" 停止 | "list" 查账号 | "unknown" 听不懂
-  username     学号或手机号，没有就 null
-  password     密码，没有就 null
-  course_hint  课本/课程名，用户怎么说就怎么填，没有就 null
-  mode         "homework" 刷作业 | "time" 刷时长，没说就 null
-  accuracy     作业正确率整数 0-100，没说就 null
-  duration_minutes  刷时长的总分钟数，没说就 null
-  reply        用中文一句话说明你打算做什么，给用户看
+  action            "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
+                    | "stop" 停止 | "list" 查账号 | "unknown" 听不懂
+  username          学号或手机号，没有就 null
+  password          密码，没有就 null
+  course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
+  mode              "homework" 刷作业 | "time" 刷时长，没说就 null
+  accuracy          作业正确率整数 0-100，没说就 null
+  duration_minutes  刷时长的总分钟数（每本各自这么多），没说就 null
+  reply             用中文一句话说明你打算做什么，给用户看
 
 示例：
 用户：帮我加个号 13800138000 密码 abc123，新视野第三册，作业刷 95 分
-输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hint":"新视野第三册","mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加 13800138000 并对其新视野第三册刷作业，正确率 95%"}
+输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hints":["新视野第三册"],"mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加并刷作业，正确率 95%"}
 
-用户：给 13800138000 刷 800 分钟视听说
-输出：{"action":"run","username":"13800138000","password":null,"course_hint":"视听说","mode":"time","accuracy":null,"duration_minutes":800,"reply":"给 13800138000 的视听说课程刷 800 分钟"}
+用户：给 13800138000 把新视野第三册和视听说都刷 800 分钟
+输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"reply":"两本各刷 800 分钟"}
 """
 
 
@@ -127,14 +127,33 @@ def _digitize(text: str) -> str:
     return "".join(_CN_DIGIT.get(ch, ch) for ch in text or "")
 
 
-_NOISE_WORDS = (
-    "帮我", "加个", "加账", "账号", "密码", "课本", "教材", "课程", "刷", "挂",
-    "时长", "作业", "正确率", "准确率", "分钟", "小时", "分", "一个", "一下", "停止", "停下",
+def split_hints(raw) -> list:
+    """把「新视野第三册和视听说」拆成多本；已经是列表就规范化。"""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        items = raw
+    else:
+        items = re.split(r"[、和及与,，/;；]|还有|以及", str(raw))
+    out = []
+    for x in items:
+        s = str(x).strip().strip("《》\"'")
+        if len(s) >= 2:
+            out.append(s)
+    return out
+
+# 噪声词：这些词出现的地方就是「参数」，把句子切开来找课本名
+_NOISE = (
+    "帮我", "加个号", "加个", "加账号", "账号", "密码", "课本", "教材", "课程",
+    "刷", "挂", "时长", "作业", "正确率", "准确率", "分钟", "小时", "一个", "一下",
+    "停止", "停下", "都", "把", "给", "的", "了", "吧",
+    "还有", "以及", "和", "及", "与",
 )
+_NOISE_RE = "|".join(re.escape(w) for w in _NOISE)
 
 
-def _extract_course(text: str, username: Optional[str], password: Optional[str]) -> Optional[str]:
-    """从一句话里抠出课本名。先删掉账号密码，避免把它们当课程名。"""
+def _extract_courses(text: str, username: Optional[str], password: Optional[str]) -> list:
+    """从一句话里抠出课本名，可能有多本。先删掉账号密码，避免误判。"""
     t = text
     if username:
         t = t.replace(username, " ")
@@ -142,20 +161,23 @@ def _extract_course(text: str, username: Optional[str], password: Optional[str])
         t = t.replace(password, " ")
 
     # 1) 有「课本/教材/课程/书」关键词：取后面那段，遇到别的参数就截断
-    m = re.search(r"(?:课本|教材|课程|书)(?:是|叫|为|:|：)?\s*([^,;。\n]{2,30})", t)
+    m = re.search(r"(?:课本|教材|课程|书)(?:是|叫|为|:|：)?\s*([^,;。\n]{2,40})", t)
     if m:
-        cand = re.split(r"时长|作业|正确率|准确率|分钟|小时|刷|挂|\d+\s*分", m.group(1))[0]
-        cand = re.sub(r"^[的是为:：\s]+", "", cand).strip()
-        if len(cand) >= 2:
-            return cand
+        tail = re.split(r"时长|作业|正确率|准确率|分钟|小时|刷|挂|\d+\s*分", m.group(1))[0]
+        tail = re.sub(r"^[的是为:：\s]+", "", tail).strip()
+        hints = split_hints(tail)
+        if hints:
+            return hints
 
-    # 2) 没有关键词：在中文/英文片段里挑一个不像参数名的
-    for seg in re.findall(r"[\u4e00-\u9fa5A-Za-z]{2,24}", t):
-        if any(w in seg for w in _NOISE_WORDS):
-            continue
-        return seg
-    return None
-
+    # 2) 没有关键词：把噪声词当分隔符切开，收集像课本名的片段
+    cleaned = re.sub(_NOISE_RE, "|", t)
+    out = []
+    for seg in re.split(r"[|,，。;；、\s]+", cleaned):
+        seg = seg.strip("《》\"'（）() ")
+        seg = re.sub(r"^[的是为:：]+", "", seg)
+        if len(seg) >= 2 and re.search(r"[\u4e00-\u9fa5]", seg):
+            out.append(seg)
+    return out
 
 def parse_fallback(message: str) -> dict:
     """没有 LLM 时的规则解析，覆盖常见说法。"""
@@ -202,9 +224,11 @@ def parse_fallback(message: str) -> dict:
         mode = "time"
     if re.search(r"作业|正确率|分数|做题", text):
         mode = "homework"
+    if mode is None and duration:
+        mode = "time"      # 只说了「刷 800 分钟」，没提作业，就按刷时长
 
     # 课程名
-    course_hint = _extract_course(text, username, password)
+    course_hints = _extract_courses(text, username, password)
 
     # 动作
     if re.search(r"停止|停下|别刷了", text):
@@ -212,7 +236,7 @@ def parse_fallback(message: str) -> dict:
     elif re.search(r"有(?:哪些|什么)账号|账号列表|列出账号", text):
         action = "list"
     elif username and password:
-        action = "add_and_run" if (mode or course_hint) else "add_only"
+        action = "add_and_run" if (mode or course_hints) else "add_only"
     elif username:
         action = "run"
     else:
@@ -222,7 +246,7 @@ def parse_fallback(message: str) -> dict:
         "action": action,
         "username": username,
         "password": password,
-        "course_hint": course_hint,
+        "course_hints": course_hints,
         "mode": mode,
         "accuracy": accuracy,
         "duration_minutes": duration,
@@ -253,7 +277,8 @@ def _normalize(plan: dict) -> dict:
         "action": action,
         "username": (str(plan.get("username")).strip() if plan.get("username") else None),
         "password": (str(plan.get("password")) if plan.get("password") else None),
-        "course_hint": (str(plan.get("course_hint")).strip() if plan.get("course_hint") else None),
+        # 兼容两种写法：course_hints（数组）优先，退回 course_hint（字符串）
+        "course_hints": split_hints(plan.get("course_hints") or plan.get("course_hint")),
         "mode": mode,
         "accuracy": _int(plan.get("accuracy"), 0, 100),
         "duration_minutes": _int(plan.get("duration_minutes"), 1, 100000),
