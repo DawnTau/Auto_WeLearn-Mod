@@ -580,7 +580,7 @@ def chat(body: ChatBody):
             return _chat_reply("用户名或密码为空，没加上。", plan, engine)
 
     # 只说加账号，没提刷什么
-    if action == "add_only" or (not plan["mode"] and not plan["course_hint"]):
+    if action == "add_only" or (not plan["mode"] and not plan.get("course_hints")):
         return _chat_reply(
             "；".join(notes) + "。\n要刷什么？告诉我课本名和模式（作业 95 分 / 时长 800 分钟）。",
             plan, engine,
@@ -646,10 +646,13 @@ def chat(body: ChatBody):
         prefix = ("没匹配到：" + "、".join(unmatched) + "\n") if unmatched else "一本都没匹配上。\n"
         return _chat_reply(prefix + f"这个账号有这些课：\n{names}\n换个说法再试一次。", plan, engine)
 
-    mode = plan["mode"] or "homework"
+    # 没说刷作业还是刷时长时，默认刷时长（配合下面 1200 分钟的默认值）
+    mode = plan["mode"] or "time"
 
     if mode == "time":
         requested = plan["duration_minutes"] or 1200
+        if not plan["duration_minutes"]:
+            notes.append("没说时长，默认按 1200 分钟")
         parts = []
         capped_any = False
         for p in plans:

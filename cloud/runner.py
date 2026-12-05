@@ -20,6 +20,9 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from core.api import WeLearnClient
 
+# 平台单节计时上限（秒），超过部分平台不计入
+MAX_SECONDS_PER_COURSE = 1800
+
 # (level, message) -> None
 LogFn = Callable[[str, str], None]
 
@@ -215,11 +218,15 @@ def run_time(
 
     actual_minutes = max(1, int(total_minutes) + random.randint(-random_range, random_range))
     per_course_seconds = (actual_minutes * 60) // len(all_chapters)
+    capped = per_course_seconds > MAX_SECONDS_PER_COURSE
+    if capped:
+        # 超过平台上限的部分本来就不计时，压掉能省下大量等待
+        per_course_seconds = MAX_SECONDS_PER_COURSE
 
     log("info", f"共 {len(all_chapters)} 个课程，总时长 {actual_minutes} 分钟，"
                 f"每课程 {per_course_seconds} 秒，并发 {concurrency}")
-    if per_course_seconds > 1800:
-        log("info", "提示：平台实测上限 1800 秒（timelitsec），超出部分可能不计入")
+    if capped:
+        log("info", f"单节超过平台 {MAX_SECONDS_PER_COURSE} 秒上限，已压到 {MAX_SECONDS_PER_COURSE} 秒")
 
     ok_count = 0
     fail_count = 0

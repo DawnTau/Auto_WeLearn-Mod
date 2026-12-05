@@ -37,7 +37,7 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
   username          学号或手机号，没有就 null
   password          密码，没有就 null
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
-  mode              "homework" 刷作业 | "time" 刷时长，没说就 null
+  mode              "homework" 刷作业 | "time" 刷时长；用户没说清是作业还是时长时留 null（服务端会默认刷时长 1200 分钟）
   accuracy          作业正确率整数 0-100，没说就 null
   duration_minutes  刷时长的总分钟数（每本各自这么多），没说就 null
   reply             用中文一句话说明你打算做什么，给用户看
