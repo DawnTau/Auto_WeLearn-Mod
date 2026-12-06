@@ -60,6 +60,7 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 3. 出现「作业」「正确率」「分数」「做题」，mode 必须是 "homework"。
 4. 用户说「每个单元」「每单元」→ duration_scope="per_unit"；「每本」「每门」「各本」→ "per_course"；否则 "total"。
 5. 不确定的字段一律填 null，不要猜。
+6. 手机号和密码可能连在一起写（如「13800138000abc123」），要拆成 username="13800138000"、password="abc123"。
 
 重要：用户说话会省略和指代。遇到下面这些，结合【会话已知】把没说的字段留 null，由服务端补全：
   「再刷一次」「继续」        → action 按上次的模式，其余留 null
@@ -232,6 +233,19 @@ def _extract_courses(text: str, username: Optional[str], password: Optional[str]
             out.append(seg)
     return out
 
+def split_user_pass(username, password):
+    """手机号后面直接粘着密码时拆开：13800138000abc123 → (13800138000, abc123)。
+
+    只有当后半段含字母时才拆，避免把「13800138000 1200」这种拆成密码。
+    """
+    if not username:
+        return username, password
+    m = re.match(r"^(1[3-9]\d{9})([A-Za-z0-9!@#$%^&*._\-+]{4,32})$", str(username).strip())
+    if m and re.search(r"[A-Za-z]", m.group(2)):
+        return m.group(1), (password or m.group(2))
+    return username, password
+
+
 def parse_fallback(message: str) -> dict:
     """没有 LLM 时的规则解析，覆盖常见说法。"""
     msg = (message or "").strip()
@@ -252,6 +266,19 @@ def parse_fallback(message: str) -> dict:
     m = re.search(r"密码(?:是|为|:|：)?\s*([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
     if m:
         password = m.group(1)
+
+    # 没有「密码」字样时，看手机号后面是不是直接跟着密码
+    if not password:
+        # 粘在一起：13800138000abc123
+        m = re.search(r"(1[3-9]\d{9})([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
+        if m and re.search(r"[A-Za-z]", m.group(2)):
+            username = username or m.group(1)
+            password = m.group(2)
+        else:
+            # 空格/逗号隔开：13800138000 abc123（要求含字母，避免把「1200分钟」当密码）
+            m = re.search(r"1[3-9]\d{9}[\s,]+([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
+            if m and re.search(r"[A-Za-z]", m.group(1)):
+                password = m.group(1)
 
     # 正确率
     accuracy = None
@@ -344,10 +371,12 @@ def _normalize(plan: dict) -> dict:
     mode = plan.get("mode")
     mode = mode if mode in ("homework", "time") else None
 
+    _u, _p = split_user_pass(plan.get("username"), plan.get("password"))
+
     return {
         "action": action,
-        "username": (str(plan.get("username")).strip() if plan.get("username") else None),
-        "password": (str(plan.get("password")) if plan.get("password") else None),
+        "username": (_u.strip() if _u else None),
+        "password": (_p if _p else None),
         # 兼容两种写法：course_hints（数组）优先，退回 course_hint（字符串）
         "course_hints": split_hints(plan.get("course_hints") or plan.get("course_hint")),
         "all_accounts": bool(plan.get("all_accounts")),

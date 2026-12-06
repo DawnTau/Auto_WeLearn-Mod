@@ -1108,12 +1108,31 @@ def chat(body: ChatBody):
     notes: List[str] = []
     if plan["password"]:
         _remember(mem, username=username)
-        if STORE.add(username, plan["password"]):
-            notes.append(f"已添加账号 {username}")
-        elif STORE.get(username):
-            notes.append(f"账号 {username} 已存在，直接用它")
+        pw = plan["password"]
+        acc = STORE.get(username)
+
+        if acc and acc.get("password") == pw:
+            notes.append(f"账号 {username} 已在库里，直接用")
         else:
-            return _chat_reply("用户名或密码为空，没加上。", plan, engine)
+            # 没加过、或密码变了：先登录校验，登录得上才入库（和网页添加一致）
+            ok_login, msg, client = runner.login(username, pw)
+            if not ok_login:
+                if acc:
+                    notes.append(f"{username} 已在库里，但新密码登录失败（{msg}），沿用原密码")
+                else:
+                    return _chat_reply(
+                        f"{username} 登录失败，没加：{msg}\n"
+                        "检查一下手机号和密码是不是连在一起被拆错了。",
+                        plan, engine,
+                    )
+            else:
+                SESSIONS[username] = client
+                if acc:
+                    STORE.update(username, password=pw)
+                    notes.append(f"账号 {username} 的密码已更新")
+                else:
+                    STORE.add(username, pw, verified=True)
+                    notes.append(f"已添加账号 {username}")
 
     # 只说加账号，没提刷什么
     if action == "add_only" or (not plan["mode"] and not plan.get("course_hints")):
