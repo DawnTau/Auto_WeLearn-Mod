@@ -1148,7 +1148,11 @@
       });
     });
     root.querySelectorAll(".leaf-cb").forEach((cb) => {
-      cb.addEventListener("change", updateSelInfo);
+      cb.addEventListener("change", () => {
+        const unitEl = cb.closest(".unit");
+        if (unitEl) syncUnitCheckbox(unitEl);
+        updateSelInfo();
+      });
     });
   }
 
@@ -1248,9 +1252,9 @@
       const chapters = [], units = [];
       $("tree").querySelectorAll(`.unit[data-c="${co.cid}"]`).forEach((unitEl) => {
         const unitCb = unitEl.querySelector(".unit-cb");
-        if (!unitCb || !unitCb.checked) return;
         const idx = Number(unitEl.dataset.u);
         const picked = [];
+        // 章节勾了就收，跟单元勾没勾无关
         unitEl.querySelectorAll(".leaf-cb").forEach((cb) => {
           if (!cb.checked) return;
           const arr = co.leaves[String(idx)];
@@ -1258,7 +1262,7 @@
           if (arr && arr[j]) picked.push(arr[j]);
         });
         if (picked.length) chapters.push(...picked);
-        else units.push(idx);
+        else if (unitCb && unitCb.checked) units.push(idx);   // 只勾了单元才走整单元兜底
       });
       if (chapters.length || units.length) {
         out.push({ cid: co.cid, uid: co.uid, classid: co.classid, chapters, units });
@@ -1277,6 +1281,19 @@
       const cb = $("t-parallel");
       if (cb) cb.checked = false;
     }
+  }
+
+  /** 章节勾选变化后，把单元勾选框同步成 全选 / 部分 / 未选 */
+  function syncUnitCheckbox(unitEl) {
+    const cb = unitEl.querySelector(".unit-cb");
+    if (!cb) return;
+    const leaves = [...unitEl.querySelectorAll(".leaf-cb")].filter((c) => {
+      const l = c.closest(".leaf");
+      return l && !l.classList.contains("hide");
+    });
+    const on = leaves.filter((c) => c.checked).length;
+    cb.checked = leaves.length > 0 && on === leaves.length;
+    cb.indeterminate = on > 0 && on < leaves.length;
   }
 
   function updateSelInfo() {
