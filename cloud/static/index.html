@@ -646,6 +646,18 @@
     }
     groups.sort((x, y) => (y[0] || "").localeCompare(x[0] || ""));
 
+    // 每天内部按添加时间倒序：最新的排最上面
+    for (const g of groups) {
+      g[1].sort((a, b) => {
+        const ta = String(a.created_at || "");
+        const tb = String(b.created_at || "");
+        if (ta === tb) return 0;
+        if (!ta) return 1;        // 没有时间的排最后
+        if (!tb) return -1;
+        return tb.localeCompare(ta);
+      });
+    }
+
     body.innerHTML = groups.map(([day, accs], gi) => {
       const open = isDayOpen(day, gi);
       const head = `<tr class="day-head" data-day="${esc(day)}" data-open="${open}">
