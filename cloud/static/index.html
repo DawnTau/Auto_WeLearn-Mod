@@ -470,6 +470,9 @@
       <label class="field" title="勾选后，全选和单元勾选都会跳过平台标记为考核的章节">
         <input type="checkbox" id="skip-assess"><span class="muted">跳过考核</span>
       </label>
+      <label class="field" title="平台标为不可见的章节默认会跳过；考核章节常是这种，勾上才会真的去刷">
+        <input type="checkbox" id="include-hidden"><span class="muted">包含不可见</span>
+      </label>
       <span class="muted" id="sel-info">已选 0 个章节</span>
     </div>
 
@@ -1314,13 +1317,12 @@
       hidden += g.chapters.filter((c) => c.isvisible === "false").length;
       unitFallback += g.units.length;
     }
-    const visible = total - hidden;
-    let txt = `已选 ${visible} 个章节`;
     const assessPicked = groups.reduce((n, g) => n + g.chapters.filter((c) => assessOf(c)).length, 0);
-    if (assessPicked) txt += `（含 ${assessPicked} 个考核）`;
-    if (groups.length > 1) txt += `（${groups.length} 门课）`;
-    if (hidden) txt += `，${hidden} 个不可见会跳过`;
-    if (unitFallback) txt += `，${unitFallback} 个单元按整单元处理`;
+    let txt = `已选 ${total} 个章节`;
+    if (assessPicked) txt += ` · ${assessPicked} 个考核`;
+    if (groups.length > 1) txt += ` · ${groups.length} 门课`;
+    if (hidden) txt += ` · ${hidden} 个不可见（平台会跳过）`;
+    if (unitFallback) txt += ` · ${unitFallback} 个单元按整单元处理`;
     $("sel-info").textContent = txt;
   }
 
@@ -1333,8 +1335,8 @@
       unit.querySelectorAll(".leaf-cb").forEach((cb) => {
         const lab = cb.closest(".leaf");
         const isAssess = !!(lab && lab.querySelector(".flag-assess"));
-        // 不可见的不选：平台本来也会跳过
-        cb.checked = isAssess && !lab.classList.contains("hide");
+        // 考核章节全勾上，不可见的也勾（平台会跳过，但至少要让你看见它被选中）
+        cb.checked = isAssess;
         if (cb.checked) total += 1;
       });
       syncUnitCheckbox(unit);
@@ -1343,7 +1345,12 @@
     if (!total) toast("当前没有可见的考核章节", 3000);
   }
 
-  $("sel-assess").addEventListener("click", selectOnlyAssess);
+  $("sel-assess").addEventListener("click", () => {
+    // 考核章节在平台上常是「不可见」，不勾这个等于白选
+    const hidden = $("include-hidden");
+    if (hidden && !hidden.checked) hidden.checked = true;
+    selectOnlyAssess();
+  });
 
   // 勾上「跳过考核」立刻把考核章节取消掉，取消勾选就恢复全选
   $("skip-assess").addEventListener("change", () => selectAllVisible());   // 别把事件对象当 root 传进去
@@ -1407,6 +1414,7 @@
       body.random_range = Number($("t-rand").value);
       body.concurrency = Number($("t-conc").value);
       body.course_concurrency = $("t-parallel").checked;
+      body.include_hidden = $("include-hidden").checked;
     }
 
     $("start").disabled = true;

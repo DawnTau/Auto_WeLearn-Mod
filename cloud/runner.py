@@ -136,8 +136,12 @@ def run_homework(
     log: Optional[LogFn] = None,
     stop: Optional[StopToken] = None,
     pause: Optional[PauseToken] = None,
+    include_hidden: bool = False,
 ) -> Dict[str, int]:
-    """逐章节提交完成状态与分数。对应 StudyThread.run()。"""
+    """逐章节提交完成状态与分数。对应 StudyThread.run()。
+
+    include_hidden=True 时连平台标记为不可见的章节也提交（考核章节常是这种）。
+    """
     log = log or _noop
     stop = stop or StopToken()
 
@@ -154,7 +158,7 @@ def run_homework(
                 log("info", "[继续] 已恢复")
             loc = ch.get("location") or ch.get("name") or "未知课程"
 
-            if ch.get("isvisible") == "false":
+            if ch.get("isvisible") == "false" and not include_hidden:
                 log("skip", f"[跳过] {loc}")
                 continue
 
@@ -219,8 +223,12 @@ def run_time(
     log: Optional[LogFn] = None,
     stop: Optional[StopToken] = None,
     pause: Optional[PauseToken] = None,
+    include_hidden: bool = False,
 ) -> Dict[str, int]:
-    """按课程数平分总时长，并发提交学习时长。对应 TimeStudyThread.run()。"""
+    """按课程数平分总时长，并发提交学习时长。对应 TimeStudyThread.run()。
+
+    include_hidden=True 时连不可见章节也刷。
+    """
     log = log or _noop
     stop = stop or StopToken()
     concurrency = max(1, int(concurrency))
@@ -229,7 +237,7 @@ def run_time(
     all_chapters: List[dict] = []
 
     if chapters:
-        picked = _visible(chapters)
+        picked = list(chapters) if include_hidden else _visible(chapters)
         skipped = len(chapters) - len(picked)
         msg = f"使用选定的 {len(picked)} 个章节"
         if skipped:
@@ -242,7 +250,7 @@ def run_time(
             break
         ok, leaves, msg = client.get_sco_leaves(cid, uid, classid, unit_index)
         if ok:
-            visible = _visible(leaves)
+            visible = list(leaves) if include_hidden else _visible(leaves)
             all_chapters.extend(visible)
             log("info", f"单元 {unit_index + 1}: 发现 {len(visible)} 个课程")
         else:

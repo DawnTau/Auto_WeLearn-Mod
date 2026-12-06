@@ -258,6 +258,7 @@ class RunBody(BaseModel):
     random_range: int = 0
     concurrency: int = 1
     course_concurrency: bool = False   # 多门课是否并发跑
+    include_hidden: bool = False       # 连不可见章节也刷（考核章节常是不可见）
 
 
 # --------------------------------------------------------------------------- #
@@ -560,6 +561,7 @@ def _launch_task(
     random_range: int = 0,
     concurrency: int = 1,
     parallel_courses: bool = False,
+    include_hidden: bool = False,
 ) -> Task:
     """起一个任务线程，按顺序跑完 plans 里的每一本书。
 
@@ -595,7 +597,7 @@ def _launch_task(
             return runner.run_homework(
                 client, p["cid"], p["uid"], p["classid"],
                 chapters=p.get("chapters"), units=p.get("units"),
-                accuracy=accuracy,
+                accuracy=accuracy, include_hidden=include_hidden,
                 log=logfn, stop=task.stop_token, pause=task.pause_token,
             )
 
@@ -628,6 +630,7 @@ def _launch_task(
             per_unit_minutes=p.get("per_unit_minutes"),
             random_range=random_range,
             concurrency=concurrency,
+            include_hidden=include_hidden,
             log=logfn, stop=task.stop_token, pause=task.pause_token,
         )
 
@@ -765,6 +768,7 @@ def run_task(username: str, body: RunBody):
         random_range=body.random_range,
         concurrency=body.concurrency,
         parallel_courses=body.course_concurrency,
+        include_hidden=body.include_hidden,
     )
 
     return {"ok": True, "status": "running", "courses": [p["name"] for p in plans],
@@ -854,9 +858,10 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
         chapters: List[dict] = []
         for unit_key, leaves in (data.get("leaves_by_unit") or {}).items():
             for ch in (leaves or []):
-                if ch.get("isvisible") != "false":
-                    ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
-                    chapters.append(ch)
+                if ch.get("isvisible") == "false" and not assess_only:
+                    continue
+                ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
+                chapters.append(ch)
 
         chapters = _filter_chapters(chapters, unit_scope, assess_only)
         if not chapters:
@@ -1487,12 +1492,14 @@ def _chat_impl(body: ChatBody):
             continue
 
         chapters: List[dict] = []
+        want_hidden = bool(plan.get("assess_only"))    # 只刷考核时，不可见的也要收
         for unit_key, leaves in (data.get("leaves_by_unit") or {}).items():
             for ch in (leaves or []):
-                if ch.get("isvisible") != "false":
-                    # 记下所属单元，按单元分配时长时要用
-                    ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
-                    chapters.append(ch)
+                if ch.get("isvisible") == "false" and not want_hidden:
+                    continue
+                # 记下所属单元，按单元分配时长时要用
+                ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
+                chapters.append(ch)
 
         # 按「第几单元 / 只刷考核」筛一遍
         chapters = _filter_chapters(chapters, plan.get("unit_scope"), plan.get("assess_only"))
@@ -1562,6 +1569,7 @@ def _chat_impl(body: ChatBody):
             username, client, "both", plans,
             accuracy=accuracy, total_minutes=requested,
             random_range=0, concurrency=1,
+            include_hidden=bool(plan.get("assess_only")),
         )
 
     elif mode == "time":
@@ -1574,6 +1582,7 @@ def _chat_impl(body: ChatBody):
         _launch_task(
             username, client, "time", plans,
             total_minutes=requested, random_range=0, concurrency=1,
+            include_hidden=bool(plan.get("assess_only")),
         )
 
     else:
@@ -1582,7 +1591,8 @@ def _chat_impl(body: ChatBody):
             f"{len(plans)} 本，刷作业，正确率 {accuracy}%：" +
             "、".join(f"《{p['name']}》{len(p['chapters'])} 节" for p in plans)
         )
-        _launch_task(username, client, "homework", plans, accuracy=accuracy)
+        _launch_task(username, client, "homework", plans, accuracy=accuracy,
+                     include_hidden=bool(plan.get("assess_only")))
 
     if ambiguous:
         lines = []
