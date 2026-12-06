@@ -644,15 +644,23 @@
 
   // ---------------- 账号列表 ----------------
 
-  async function refreshAccounts() {
+  async function refreshAccounts(retry = 0) {
     try {
-      const data = await api("/api/accounts");
+      const data = await api("/api/accounts", { timeout: 15000 });
       state.accounts = data.accounts || [];
       renderAccounts();
       $("stat").textContent = `账号 ${state.accounts.length} · 在线`;
     } catch (e) {
       $("stat").textContent = "连接失败";
-      $("acc-body").innerHTML = `<tr><td colspan="5" class="muted">${esc(e.message)}</td></tr>`;
+      // 冷启动时手机网络可能还没就绪，自动重试几次，别让列表一直空着
+      if (retry < 3) {
+        $("acc-body").innerHTML =
+          `<tr><td colspan="6" class="muted">正在连接…（第 ${retry + 1} 次重试）</td></tr>`;
+        setTimeout(() => refreshAccounts(retry + 1), 1000 * (retry + 1));
+        return;
+      }
+      $("acc-body").innerHTML =
+        `<tr><td colspan="6" class="muted">${esc(e.message)}　下拉或重开页面再试</td></tr>`;
     }
   }
 
@@ -1794,9 +1802,10 @@
   $("chat-input").addEventListener("input", () => autoGrow($("chat-input")));
   autoGrow($("chat-input"));
 
-  // 切屏回来：请求可能已被系统掐断，别让发送按钮一直灰着
+  // 切屏回来 / 网络恢复：重新拉一次账号，顺便解锁可能卡住的发送按钮
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
+    refreshAccounts();
     if (state.chatBusy) return;
     if ($("chat-send").disabled) {
       $("chat-send").disabled = false;
@@ -1805,6 +1814,8 @@
       toast("刚才的请求中断了，再发一次就行", 3500);
     }
   });
+
+  window.addEventListener("online", () => refreshAccounts());
 
   $("chat-send").addEventListener("click", () => sendChat($("chat-input").value));
   $("chat-input").addEventListener("keydown", (e) => {
