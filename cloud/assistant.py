@@ -41,7 +41,9 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
                     用户同时给了正确率和时长时必须是 "both"（两件都要做完）；
                     只说了一样就填那一样；都没说就 null（服务端默认刷时长 1200 分钟）
   accuracy          作业正确率整数 0-100，没说就 null
-  duration_minutes  刷时长的分钟数，没说就 null
+  duration_minutes  刷时长的**分钟数**，没说就 null。
+                    用户用小时说也要换算成分钟：2 小时 → 120，2h → 120，
+                    半小时 → 30，一个半小时 → 90，2小时30分钟 → 150
   duration_scope    duration_minutes 的含义，必须是这三个之一：
                     "total"       全部课程加起来这么多（用户说「刷 800 分钟」）
                     "per_course"  每本书各自这么多（用户说「每本 800 分钟」）
@@ -248,6 +250,85 @@ def split_user_pass(username, password):
     return username, password
 
 
+_CN_DIGITS = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def _cn_num(s: str):
+    """中文数字转数值：一~九、十、十五、二十、半。认不出返回 None。"""
+    s = (s or "").strip()
+    if not s:
+        return None
+    if s == "半":
+        return 0.5
+    if s in _CN_DIGITS:
+        return float(_CN_DIGITS[s])
+    if "十" in s:
+        left, _, right = s.partition("十")
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        if left and left not in _CN_DIGITS:
+            return None
+        if right and right not in _CN_DIGITS:
+            return None
+        return float(tens * 10 + ones)
+    return None
+
+
+def _norm_cn_numbers(text: str) -> str:
+    """把紧跟「小时/钟头/分钟」的中文数字换成阿拉伯数字，其余不动。"""
+    def repl(m):
+        v = _cn_num(m.group(1))
+        if v is None:
+            return m.group(0)
+        num = str(int(v)) if float(v).is_integer() else str(v)
+        return num + m.group(2)
+
+    return re.sub(r"([零一二两三四五六七八九十半]+)\s*(个?\s*(?:小时|钟头)|分钟)", repl, text)
+
+
+def extract_duration_minutes(text: str):
+    """从一句话里抽出时长（分钟）。支持：90分钟 / 2小时 / 2个小时 / 两小时 /
+    半小时 / 1个半小时 / 2小时30分钟 / 1.5h / 3h。"""
+    raw = text or ""
+
+    # 「一个半小时」「2个半小时」先处理，否则「半」会被单独当成半小时
+    m = re.search(r"([零一二两三四五六七八九十\d]+)\s*个\s*半\s*(?:小时|钟头)", raw)
+    if m:
+        v = _cn_num(m.group(1))
+        if v is None:
+            try:
+                v = float(m.group(1))
+            except ValueError:
+                v = None
+        if v is not None:
+            return int(round((v + 0.5) * 60))
+
+    t = _norm_cn_numbers(raw)
+
+    # 先看「N 小时 M 分钟」这种组合
+    m = re.search(r"(\d+(?:\.\d+)?)\s*个?\s*(?:小时|钟头|h\b|hour)\s*(\d+)\s*分钟", t)
+    if m:
+        return int(round(float(m.group(1)) * 60)) + int(m.group(2))
+
+    # 「1 个半小时」
+    m = re.search(r"(\d+(?:\.\d+)?)\s*个?\s*半\s*(?:小时|钟头)", t)
+    if m:
+        return int(round((float(m.group(1)) + 0.5) * 60))
+
+    # 纯小时
+    m = re.search(r"(\d+(?:\.\d+)?)\s*个?\s*(?:小时|钟头|h\b|hour)", t)
+    if m:
+        return int(round(float(m.group(1)) * 60))
+
+    # 纯分钟
+    m = re.search(r"(\d+)\s*(?:分钟|min)", t)
+    if m:
+        return int(m.group(1))
+
+    return None
+
+
 def parse_fallback(message: str) -> dict:
     """没有 LLM 时的规则解析，覆盖常见说法。"""
     msg = (message or "").strip()
@@ -296,15 +377,8 @@ def parse_fallback(message: str) -> dict:
         if 0 <= v <= 100:
             accuracy = v
 
-    # 时长
-    duration = None
-    m = re.search(r"(\d{1,5})\s*(?:分钟|min)", text)
-    if m:
-        duration = int(m.group(1))
-    else:
-        m = re.search(r"(\d{1,3}(?:\.\d)?)\s*(?:小时|h\b)", text)
-        if m:
-            duration = int(float(m.group(1)) * 60)
+    # 时长（分钟 / 小时 / h 都认，统一换算成分钟）
+    duration = extract_duration_minutes(text)
 
     # 模式
     mode = None
