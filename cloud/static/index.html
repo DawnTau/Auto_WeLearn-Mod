@@ -1420,7 +1420,7 @@
   // ---------------- AI 助手（多会话） ----------------
 
   const CHAT_KEY = "awl_chat_v1";
-  const MAX_SESSIONS = 20;
+  const MAX_SESSIONS = 1;   // 只保留当前会话
 
   const chatHistory = [];      // 当前会话发给模型的上下文
 
@@ -1428,7 +1428,8 @@
     try {
       const raw = localStorage.getItem(CHAT_KEY);
       const arr = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(arr) && arr.length) return arr;
+      // 老版本可能存了多条，这里只留最新的一条，其余直接丢掉
+      if (Array.isArray(arr) && arr.length) return arr.slice(0, 1);
     } catch (e) { /* 坏数据就当没有 */ }
     return [];
   }
@@ -1462,17 +1463,23 @@
       .map((s) => `<option value="${esc(s.id)}">${esc(s.title || "新对话")}</option>`)
       .join("");
     if (state.sessionId) sel.value = state.sessionId;
+    // 只有一个会话时不用切来切去，直接收起下拉
+    sel.hidden = state.sessions.length <= 1;
   }
 
   function newSession(silent) {
     const s = { id: "s" + Date.now(), title: "新对话", at: Date.now(), msgs: [] };
-    state.sessions.unshift(s);
+    // 只保留这一个会话：旧的不留本地、也不留服务端记忆，省存储省 token
+    state.sessions = [s];
     state.sessionId = s.id;
     localStorage.setItem("awl_chat_active", s.id);
     chatHistory.length = 0;
     $("chat-log").innerHTML = "";
     saveSessions();
     renderSessions();
+    // 让服务端把其它会话的记忆清掉
+    api("/api/chat/forget", { method: "POST", body: JSON.stringify({ keep: s.id }) })
+      .catch(() => { /* 清理失败不影响使用 */ });
     if (!silent) $("chat-input").focus();
     return s;
   }

@@ -907,8 +907,8 @@ def _save_memory() -> None:
         return
     try:
         # 只留最近 200 个会话，别无限涨
-        if len(CHAT_MEMORY) > 200:
-            for k in list(CHAT_MEMORY)[: len(CHAT_MEMORY) - 200]:
+        if len(CHAT_MEMORY) > 10:
+            for k in list(CHAT_MEMORY)[: len(CHAT_MEMORY) - 10]:
                 CHAT_MEMORY.pop(k, None)
         tmp = p.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(CHAT_MEMORY, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1002,6 +1002,22 @@ def _chat_reply(text: str, plan: dict, engine: str, started: bool = False, extra
     if extra:
         payload.update(extra)
     return payload
+
+
+class ForgetBody(BaseModel):
+    keep: Optional[str] = None      # 保留这个会话的记忆，其余全清
+
+
+@app.post("/api/chat/forget", dependencies=[Depends(check_auth)])
+def chat_forget(body: ForgetBody):
+    """新建会话时调用：清掉旧会话的记忆，省内存也省 token。"""
+    keep = body.keep
+    removed = [k for k in list(CHAT_MEMORY) if k != keep]
+    for k in removed:
+        CHAT_MEMORY.pop(k, None)
+    if removed:
+        _save_memory()
+    return {"ok": True, "removed": len(removed), "left": len(CHAT_MEMORY)}
 
 
 @app.post("/api/chat", dependencies=[Depends(check_auth)])
