@@ -1085,13 +1085,13 @@ def chat(body: ChatBody):
         cid = str(course.get("cid"))
         cname = course.get("name") or cid
 
-        # 前两名分数接近 = 有歧义，先问清楚再跑，不瞎猜
+        # 前两名分数接近 = 有歧义。仍然按最匹配的跑，但要在回复里说清楚，
+        # 不能因为一个名字含糊就卡住其余几本。
         if len(ranked) > 1 and ranked[1][1] >= 0.4 and (ranked[0][1] - ranked[1][1]) < 0.08:
             ambiguous[hint] = {
                 "chosen": cname,
                 "options": [c.get("name") for c, sc in ranked[:4] if sc >= 0.4],
             }
-            continue
 
         ok, info, msg = client.get_course_info(cid)
         if not ok:
@@ -1118,21 +1118,6 @@ def chat(body: ChatBody):
             "cid": cid, "uid": info["uid"], "classid": info["classid"],
             "name": cname, "chapters": chapters, "units": None,
         })
-
-    if ambiguous:
-        # 记下来等用户选，这一轮不起任务
-        first_hint = next(iter(ambiguous))
-        info = ambiguous[first_hint]
-        mem["pending"] = {"hint": first_hint, "options": info["options"], "message": body.message}
-        _save_memory()
-        lines = [f"「{h}」有 {len(i['options'])} 本，选哪本？" for h, i in ambiguous.items()]
-        n = 1
-        for h, i in ambiguous.items():
-            for name in i["options"]:
-                lines.append(f"  {n}. 《{name}》")
-                n += 1
-        lines.append("回个数字就行，我接着刷。")
-        return _chat_reply("\n".join(lines), plan, engine)
 
     if not plans:
         names = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:12])
@@ -1197,7 +1182,8 @@ def chat(body: ChatBody):
         lines = []
         for hint, info in ambiguous.items():
             opts = "、".join(f"《{n}》" for n in info["options"])
-            lines.append(f"「{hint}」匹配到多本，这次用了《{info['chosen']}》；要换就说全名：{opts}")
+            lines.append(f"「{hint}」有 {len(info['options'])} 本，这次用了《{info['chosen']}》；"
+                         f"要换就说全名：{opts}")
         notes.append("\n".join(lines))
 
     if unmatched:
