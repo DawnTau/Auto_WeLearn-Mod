@@ -466,6 +466,7 @@
     <div class="row" style="margin-bottom:8px">
       <button id="sel-all" class="ghost">全选</button>
       <button id="sel-none" class="ghost">全不选</button>
+      <button id="sel-assess" class="ghost" title="只勾平台标记为考核的章节">只选考核</button>
       <label class="field" title="勾选后，全选和单元勾选都会跳过平台标记为考核的章节">
         <input type="checkbox" id="skip-assess"><span class="muted">跳过考核</span>
       </label>
@@ -1315,6 +1316,25 @@
   }
 
   $("sel-all").addEventListener("click", () => selectAllVisible());
+
+  /** 只勾考核章节：其它全部取消 */
+  function selectOnlyAssess() {
+    let total = 0;
+    $("tree").querySelectorAll(".unit").forEach((unit) => {
+      unit.querySelectorAll(".leaf-cb").forEach((cb) => {
+        const lab = cb.closest(".leaf");
+        const isAssess = !!(lab && lab.querySelector(".flag-assess"));
+        // 不可见的不选：平台本来也会跳过
+        cb.checked = isAssess && !lab.classList.contains("hide");
+        if (cb.checked) total += 1;
+      });
+      syncUnitCheckbox(unit);
+    });
+    updateSelInfo();
+    if (!total) toast("当前没有可见的考核章节", 3000);
+  }
+
+  $("sel-assess").addEventListener("click", selectOnlyAssess);
 
   // 勾上「跳过考核」立刻把考核章节取消掉，取消勾选就恢复全选
   $("skip-assess").addEventListener("change", () => selectAllVisible());   // 别把事件对象当 root 传进去
