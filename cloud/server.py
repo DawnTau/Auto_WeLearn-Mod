@@ -462,6 +462,15 @@ def courses(username: str):
     return {"courses": data}
 
 
+def _access_flag(style: str) -> str:
+    """平台在 DisplayAccessStyle 里塞了 <span class="check-flag">考核</span> 这种标记，
+    剥掉标签取纯文本；没有标记就返回空串。"""
+    if not style:
+        return ""
+    txt = re.sub(r"<[^>]+>", "", style).strip()
+    return txt
+
+
 @app.get("/api/accounts/{username}/units", dependencies=[Depends(check_auth)])
 def units(username: str, cid: str = Query(...)):
     client = get_client(username)
@@ -471,6 +480,11 @@ def units(username: str, cid: str = Query(...)):
         ok, data, msg = runner.list_units(client, cid)
     if not ok:
         raise HTTPException(status_code=502, detail=msg)
+
+    # 给每个章节标出考核属性，前端据此显示角标
+    for leaves in (data.get("leaves_by_unit") or {}).values():
+        for ch in (leaves or []):
+            ch["assess"] = _access_flag(ch.get("DisplayAccessStyle") or "")
     return data
 
 

@@ -248,6 +248,12 @@
   .leaf .dot{width:6px;height:6px;border-radius:99px;background:#cfd6dd;margin-top:7px;flex:none}
   .leaf.done .dot{background:var(--ok)}
   .leaf.hide{opacity:.45}
+  .flag-assess{
+    display:inline-block;margin-left:6px;padding:0 6px;border-radius:4px;
+    background:#fdeaea;color:#b02a2a;font-size:11px;font-weight:600;
+    line-height:16px;vertical-align:1px;letter-spacing:.02em;
+  }
+  .assess-num{color:#b02a2a;font-weight:600}
 
   /* ---------- 日志 ---------- */
   #log{
@@ -460,6 +466,9 @@
     <div class="row" style="margin-bottom:8px">
       <button id="sel-all" class="ghost">全选</button>
       <button id="sel-none" class="ghost">全不选</button>
+      <label class="field" title="勾选后，全选和单元勾选都会跳过平台标记为考核的章节">
+        <input type="checkbox" id="skip-assess"><span class="muted">跳过考核</span>
+      </label>
       <span class="muted" id="sel-info">已选 0 个章节</span>
     </div>
 
@@ -1087,22 +1096,26 @@
       const failed = leaves === null || leaves === undefined;
       const items = failed ? [] : leaves;
       const visible = items.filter((l) => l.isvisible !== "false").length;
+      const assessCount = items.filter((l) => l.assess).length;
       const body = failed
         ? `<div class="leaf hide"><span class="dot"></span><span>章节拉取失败，勾选本单元将按整单元处理</span></div>`
         : items.map((l, j) => {
             const loc = l.location || l.name || `章节 ${j + 1}`;
             const done = !String(l.iscomplete || "").includes("未");
             const hidden = l.isvisible === "false";
+            const flag = l.assess
+              ? `<span class="flag-assess" title="平台标记为考核内容">${esc(l.assess)}</span>`
+              : "";
             return `<label class="leaf ${done ? "done" : ""} ${hidden ? "hide" : ""}">
               <input type="checkbox" class="leaf-cb" data-c="${esc(co.cid)}" data-u="${u.index}" data-j="${j}">
-              <span class="dot"></span><span>${esc(loc)}${done ? " · 已完成" : ""}${hidden ? " · 不可见" : ""}</span>
+              <span class="dot"></span><span>${esc(loc)}${flag}${done ? " · 已完成" : ""}${hidden ? " · 不可见" : ""}</span>
             </label>`;
           }).join("");
       return `<div class="unit" data-c="${esc(co.cid)}" data-u="${u.index}">
         <div class="uh">
           <input type="checkbox" class="unit-cb" data-c="${esc(co.cid)}" data-u="${u.index}">
           <b>${esc(u.name)}</b>
-          <span class="muted">${failed ? "拉取失败" : `${visible} 个可见章节`}</span>
+          <span class="muted">${failed ? "拉取失败" : `${visible} 个可见章节`}${assessCount ? ` · <b class="assess-num">${assessCount} 个考核</b>` : ""}</span>
         </div>
         <div class="leaves">${body}</div>
       </div>`;
@@ -1122,7 +1135,15 @@
     root.querySelectorAll(".unit-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
         const unit = cb.closest(".unit");
-        unit.querySelectorAll(".leaf-cb").forEach((c) => { c.checked = cb.checked; });
+        const skipAssess = $("skip-assess").checked;
+        unit.querySelectorAll(".leaf-cb").forEach((c) => {
+          const lab = c.closest(".leaf");
+          if (cb.checked && skipAssess && lab && lab.querySelector(".flag-assess")) {
+            c.checked = false;
+          } else {
+            c.checked = cb.checked;
+          }
+        });
         updateSelInfo();
       });
     });
@@ -1134,11 +1155,22 @@
   /** 全选：只勾可见章节；整单元没有可见章节的保持不勾 */
   function selectAllVisible(root) {
     const scope = root || $("tree");
+    const skipAssess = $("skip-assess") && $("skip-assess").checked;
     scope.querySelectorAll(".unit").forEach((unit) => {
       const leaves = [...unit.querySelectorAll(".leaf-cb")].filter((cb) => {
         const label = cb.closest(".leaf");
-        return label && !label.classList.contains("hide");
+        if (!label || label.classList.contains("hide")) return false;
+        // 勾了「跳过考核」时，带考核角标的不选
+        if (skipAssess && label.querySelector(".flag-assess")) return false;
+        return true;
       });
+      // 跳过考核：把已经勾上的考核章节取消掉
+      if (skipAssess) {
+        unit.querySelectorAll(".leaf-cb").forEach((cb) => {
+          const lab = cb.closest(".leaf");
+          if (lab && lab.querySelector(".flag-assess")) cb.checked = false;
+        });
+      }
       leaves.forEach((cb) => { cb.checked = true; });
       const unitCb = unit.querySelector(".unit-cb");
       if (unitCb) unitCb.checked = leaves.length > 0;
@@ -1257,13 +1289,18 @@
     }
     const visible = total - hidden;
     let txt = `已选 ${visible} 个章节`;
+    const assessPicked = groups.reduce((n, g) => n + g.chapters.filter((c) => c.assess).length, 0);
+    if (assessPicked) txt += `（含 ${assessPicked} 个考核）`;
     if (groups.length > 1) txt += `（${groups.length} 门课）`;
     if (hidden) txt += `，${hidden} 个不可见会跳过`;
     if (unitFallback) txt += `，${unitFallback} 个单元按整单元处理`;
     $("sel-info").textContent = txt;
   }
 
-  $("sel-all").addEventListener("click", selectAllVisible);
+  $("sel-all").addEventListener("click", () => selectAllVisible());
+
+  // 勾上「跳过考核」立刻把考核章节取消掉，取消勾选就恢复全选
+  $("skip-assess").addEventListener("change", () => selectAllVisible());   // 别把事件对象当 root 传进去
   $("sel-none").addEventListener("click", () => {
     $("tree").querySelectorAll(".unit-cb").forEach((cb) => { cb.checked = false; });
     $("tree").querySelectorAll(".leaf-cb").forEach((cb) => { cb.checked = false; });
