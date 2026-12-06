@@ -50,6 +50,11 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
                     "per_unit"    每个单元各自这么多（用户说「每个单元刷 30 分钟」）
                     没说就 "total"
   all_accounts      用户说「所有账号」「全部账号」「每个号」时填 true，否则 false
+  unit_scope        用户指定了单元时填，否则 {"mode":"all"}：
+                    「只刷第3单元」→ {"mode":"only","units":[3]}
+                    「第2到第4单元」→ {"mode":"range","from":2,"to":4}
+                    「前3个单元」→ {"mode":"first","count":3}
+  assess_only       用户说「只刷考核」时为 true，否则 false
   reply             用中文一句话说明你打算做什么，给用户看
 
 示例：
@@ -233,8 +238,12 @@ def _extract_courses(text: str, username: Optional[str], password: Optional[str]
     for seg in re.split(r"[|,，。;；、\s]+", cleaned):
         seg = seg.strip("《》\"'（）() ")
         seg = re.sub(r"^[的是为:：]+", "", seg)
-        if len(seg) >= 2 and re.search(r"[\u4e00-\u9fa5]", seg):
-            out.append(seg)
+        if len(seg) < 2 or not re.search(r"[\u4e00-\u9fa5]", seg):
+            continue
+        # 「考核」「到第」这类是筛选词，不是课本名
+        if all(ch in "考核到第单元只仅光刷挂和及与" for ch in seg):
+            continue
+        out.append(seg)
     return out
 
 def split_user_pass(username, password):
@@ -329,6 +338,57 @@ def extract_duration_minutes(text: str):
     return None
 
 
+def parse_unit_scope(text: str) -> dict:
+    """从话里认出「刷哪些单元」。
+    返回 {"mode": "all"} / {"mode":"only","units":[3]} /
+         {"mode":"range","from":2,"to":4} / {"mode":"first","count":3}
+    用户说的是 1-based 的「第 N 单元」。"""
+    t = text or ""
+
+    # 前 N 个单元
+    m = re.search(r"前\s*([0-9零一二两三四五六七八九十]+)\s*个?\s*单元", t)
+    if m:
+        raw = m.group(1)
+        n = _cn_num(raw)
+        if n is None:
+            try:
+                n = float(raw)
+            except ValueError:
+                n = None
+        if n:
+            return {"mode": "first", "count": int(n)}
+
+    # 第 X 到第 Y 单元
+    m = re.search(r"第?\s*(\d+)\s*(?:到|至|-|~|～|—)\s*第?\s*(\d+)\s*个?\s*单元", t)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if a > b:
+            a, b = b, a
+        return {"mode": "range", "from": a, "to": b}
+
+    # 第 3 单元 / 第1、3单元 / 第 2 和 4 单元
+    m = re.search(r"第\s*([\d\s、,，和及]+)\s*个?\s*单元", t)
+    if m:
+        nums = [int(x) for x in re.findall(r"\d+", m.group(1))]
+        if nums:
+            return {"mode": "only", "units": nums}
+
+    # unit 3
+    m = re.search(r"unit\s*(\d+)", t, re.I)
+    if m:
+        return {"mode": "only", "units": [int(m.group(1))]}
+
+    return {"mode": "all"}
+
+
+def wants_assess_only(text: str) -> bool:
+    """「只刷考核」「只要考核章节」这类说法。"""
+    t = text or ""
+    if not re.search(r"考核", t):
+        return False
+    return bool(re.search(r"只|仅|光|单刷|就刷|刷考核|考核章节|考核内容", t))
+
+
 def parse_fallback(message: str) -> dict:
     """没有 LLM 时的规则解析，覆盖常见说法。"""
     msg = (message or "").strip()
@@ -406,6 +466,10 @@ def parse_fallback(message: str) -> dict:
     # 课程名
     course_hints = _extract_courses(text, username, password)
 
+    # 单元范围 / 只刷考核
+    unit_scope = parse_unit_scope(text)
+    assess_only = wants_assess_only(text)
+
     # 动作
     if re.search(r"停止|停下|别刷了", text):
         action = "stop"
@@ -443,6 +507,8 @@ def parse_fallback(message: str) -> dict:
         "duration_minutes": duration,
         "duration_scope": scope,
         "all_accounts": all_accounts,
+        "unit_scope": unit_scope,
+        "assess_only": assess_only,
         "reply": "",
     })
 
@@ -466,6 +532,10 @@ def _normalize(plan: dict) -> dict:
     mode = plan.get("mode")
     mode = mode if mode in ("homework", "time", "both") else None
 
+    scope = plan.get("unit_scope")
+    if not isinstance(scope, dict) or scope.get("mode") not in ("all", "only", "range", "first"):
+        scope = {"mode": "all"}
+
     _u, _p = split_user_pass(plan.get("username"), plan.get("password"))
 
     return {
@@ -475,6 +545,8 @@ def _normalize(plan: dict) -> dict:
         # 兼容两种写法：course_hints（数组）优先，退回 course_hint（字符串）
         "course_hints": split_hints(plan.get("course_hints") or plan.get("course_hint")),
         "all_accounts": bool(plan.get("all_accounts")),
+        "unit_scope": scope,
+        "assess_only": bool(plan.get("assess_only")),
         "mode": mode,
         "accuracy": _int(plan.get("accuracy"), 0, 100),
         "duration_minutes": _int(plan.get("duration_minutes"), 1, 100000),

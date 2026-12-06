@@ -26,10 +26,17 @@ class FakeClient:
         return True, COURSES, "ok"
 
     def get_course_info(self, cid):
-        return True, {"uid": "u1", "classid": "c1", "units": [{"name": "U1"}]}, "ok"
+        return True, {"uid": "u1", "classid": "c1",
+                      "units": [{"name": f"Unit {i + 1}"} for i in range(4)]}, "ok"
 
     def get_sco_leaves(self, cid, uid, classid, i):
-        return True, [{"id": f"{cid}-a", "location": "A", "isvisible": "true", "iscomplete": "未完成"}], "ok"
+        # 每个单元 2 节，第 2 节带考核标记
+        return True, [
+            {"id": f"{cid}-{i}-a", "location": f"U{i+1}-A", "isvisible": "true",
+             "iscomplete": "未完成", "DisplayAccessStyle": ""},
+            {"id": f"{cid}-{i}-b", "location": f"U{i+1}-B", "isvisible": "true",
+             "iscomplete": "未完成", "DisplayAccessStyle": '<span class="check-flag">考核</span>'},
+        ], "ok"
 
     def submit_course_progress(self, cid, uid, classid, scoid, acc):
         return 1, 0, 1, 0
@@ -87,6 +94,10 @@ CASES = [
     ("非法号码", "加账号 12345 密码 x", "unknown", "", True),
     ("零时长", "给 13800138000 刷时长 0 分钟", "run", "", True),
     ("正确率+时长", "给 13800138000 刷综合教程1，作业 95 分，时长 800 分钟", "run", "再刷时长", True),
+    ("只刷第N单元", "给 13800138000 刷综合教程1，只刷第 2 单元，作业 90 分", "run", "第 2 单元", True),
+    ("前N单元", "给 13800138000 刷综合教程1，前 2 个单元，作业 90 分", "run", "前 2 个单元", True),
+    ("只刷考核", "给 13800138000 刷综合教程1，只刷考核，作业 90 分", "run", "只刷考核", True),
+    ("单元区间", "给 13800138000 刷综合教程1，第 2 到第 3 单元，作业 90 分", "run", "2~3 单元", True),
     ("小时为单位", "给 13800138000 刷综合教程1，刷 2 小时", "run", "120 分钟", True),
     ("h 为单位", "给 13800138000 刷综合教程1，刷3h", "run", "180 分钟", True),
 ]

@@ -462,6 +462,46 @@ def courses(username: str):
     return {"courses": data}
 
 
+def _filter_chapters(chapters: List[dict], scope: dict, assess_only: bool) -> List[dict]:
+    """按「第几单元」和「只刷考核」筛章节。scope 用 1-based 单元号。"""
+    out = list(chapters or [])
+    mode = (scope or {}).get("mode") or "all"
+
+    if mode != "all":
+        def keep(ch: dict) -> bool:
+            try:
+                u = int(ch.get("_unit", 0)) + 1        # 内部是 0-based
+            except (TypeError, ValueError):
+                return True
+            if mode == "only":
+                return u in set(scope.get("units") or [])
+            if mode == "range":
+                return scope.get("from", 1) <= u <= scope.get("to", 9999)
+            if mode == "first":
+                return u <= scope.get("count", 9999)
+            return True
+        out = [c for c in out if keep(c)]
+
+    if assess_only:
+        out = [c for c in out if "考核" in (c.get("DisplayAccessStyle") or "")]
+
+    return out
+
+
+def _scope_desc(scope: dict, assess_only: bool) -> str:
+    mode = (scope or {}).get("mode") or "all"
+    bits = []
+    if mode == "only":
+        bits.append("第 " + "、".join(str(x) for x in (scope.get("units") or [])) + " 单元")
+    elif mode == "range":
+        bits.append(f"第 {scope.get('from')}~{scope.get('to')} 单元")
+    elif mode == "first":
+        bits.append(f"前 {scope.get('count')} 个单元")
+    if assess_only:
+        bits.append("只刷考核")
+    return "，".join(bits)
+
+
 def _access_flag(style: str) -> str:
     """平台在 DisplayAccessStyle 里塞了 <span class="check-flag">考核</span> 这种标记，
     剥掉标签取纯文本；没有标记就返回空串。"""
@@ -735,7 +775,8 @@ def task_state(username: str, offset: int = 0):
 
 def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
                        duration: int, scope: str, fallback_all: bool,
-                       max_courses: int = 0) -> tuple:
+                       max_courses: int = 0, unit_scope: Optional[dict] = None,
+                       assess_only: bool = False) -> tuple:
     """给一个账号准备好 plans（可能多门课）。返回 (用户名, [课程名], plans, 失败原因)。"""
     task = _task(username)
     if task.status in ("running", "stopping", "paused"):
@@ -798,8 +839,10 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
                 if ch.get("isvisible") != "false":
                     ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
                     chapters.append(ch)
+
+        chapters = _filter_chapters(chapters, unit_scope, assess_only)
         if not chapters:
-            reasons.append(f"{cname}:没有可刷章节")
+            reasons.append(f"{cname}:按单元/考核筛选后没有章节")
             continue
 
         plan = {"cid": cid, "uid": info["uid"], "classid": info["classid"],
@@ -826,6 +869,8 @@ class BatchRunBody(BaseModel):
     per_account: Dict[str, str] = {}
     fallback_all: bool = False     # 匹配不到时是否退回刷该账号全部课程
     max_courses: int = 0           # 每个账号最多刷几本，0 = 不限制
+    unit_scope: Optional[dict] = None   # {"mode":"only","units":[3]} 之类
+    assess_only: bool = False           # 只刷考核章节
     mode: str = "time"             # time / homework
     accuracy: int = 100
     duration_minutes: int = 1200
@@ -913,7 +958,7 @@ def batch_run(body: BatchRunBody):
             pool.submit(_batch_prepare_one, u,
                         (body.per_account.get(u) or body.course_hint).strip(), mode,
                         body.accuracy, body.duration_minutes, scope, body.fallback_all,
-                        body.max_courses)
+                        body.max_courses, body.unit_scope, body.assess_only)
             for u in names
         ]
         for fut in futures:
@@ -1422,6 +1467,9 @@ def _chat_impl(body: ChatBody):
                     # 记下所属单元，按单元分配时长时要用
                     ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
                     chapters.append(ch)
+
+        # 按「第几单元 / 只刷考核」筛一遍
+        chapters = _filter_chapters(chapters, plan.get("unit_scope"), plan.get("assess_only"))
         if not chapters:
             unmatched.append(f"{hint}（没有可刷章节）")
             continue
@@ -1468,6 +1516,11 @@ def _chat_impl(body: ChatBody):
         return requested, scope, parts, capped_any
 
     scope_label_map = {"per_unit": "每单元", "per_course": "每本", "total": "总共"}
+
+    # 用户指定了单元范围 / 只刷考核，回复里写清楚，避免以为刷了全部
+    _scope_note = _scope_desc(plan.get("unit_scope"), plan.get("assess_only"))
+    if _scope_note:
+        notes.append(f"范围：{_scope_note}")
 
     if mode == "both":
         # 正确率和时长都说了：先刷作业，再刷时长，两件都做完
