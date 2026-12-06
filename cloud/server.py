@@ -213,7 +213,8 @@ class AddAccount(BaseModel):
     username: str
     password: str
     nickname: str = ""
-    verify: bool = True          # 默认先校验登录，登录不上就不入库
+    verify: bool = True
+    force: bool = False        # 已存在时强制覆盖（跳过密码校验）          # 默认先校验登录，登录不上就不入库
 
 
 class ImportBody(BaseModel):
@@ -322,22 +323,33 @@ def add_account(body: AddAccount):
     existing = STORE.get(username)
     if existing:
         when = _when(existing.get("created_at", ""))
-        # 已经在库里：这次给的密码能登录就顺手更新，登不上就说清它在哪天加的
+        nick = body.nickname or None      # 没填昵称就保留原来的
+
+        # 强制覆盖：不看密码，直接替换
+        if body.force:
+            STORE.update(username, password=password, nickname=nick)
+            SESSIONS.pop(username, None)
+            return {"ok": True, "verified": False, "updated": True,
+                    "note": f"账号已重新添加（原记录 {when}），密码已覆盖"}
+
+        # 默认：先验证新密码，能登录才覆盖，避免把好记录换成坏密码
         if body.verify:
             ok, msg, client = runner.login(username, password)
             if ok:
-                STORE.update(username, password=password)
+                STORE.update(username, password=password, nickname=nick)
                 SESSIONS[username] = client
                 return {"ok": True, "verified": True, "updated": True,
-                        "note": f"账号已在库里（{when} 添加），密码已更新"}
+                        "note": f"账号已重新添加（原记录 {when}），密码已更新"}
             raise HTTPException(
                 status_code=400,
-                detail=f"账号 {username} 已在列表里（{when} 添加），这次给的密码登录失败：{msg}",
+                detail=(f"账号 {username} 已在列表里（{when} 添加），"
+                        f"新密码登录失败：{msg}。确实要覆盖就勾选「已存在则覆盖」再试"),
             )
-        raise HTTPException(
-            status_code=400,
-            detail=f"账号 {username} 已在列表里（{when} 添加），不用重复添加",
-        )
+
+        STORE.update(username, password=password, nickname=nick)
+        SESSIONS.pop(username, None)
+        return {"ok": True, "verified": False, "updated": True,
+                "note": f"账号已重新添加（原记录 {when}）"}
 
     if body.verify:
         ok, msg, client = runner.login(username, password)

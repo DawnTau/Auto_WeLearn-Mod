@@ -106,6 +106,8 @@
   .row{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center}
   .field{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
   /* 用 text + CSS 掩码代替 type=password：安卓 WebView 的密码框会禁掉长按粘贴 */
+  .force-opt{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;color:var(--mut);cursor:pointer}
+  .force-opt input{width:17px;height:17px;margin:0;padding:0;accent-color:var(--pri)}
   .pass-wrap{display:inline-flex;align-items:center;gap:6px;flex:2;min-width:150px}
   .pass-wrap input{flex:1;min-width:0}
   #f-pass{-webkit-text-security:disc}
@@ -368,6 +370,9 @@
     <h2>添加账号</h2>
     <form id="add-form" class="row">
       <input id="f-user" placeholder="手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
+      <label class="force-opt" title="勾选后，号码已在列表里时直接覆盖密码，不再校验">
+        <input type="checkbox" id="f-force"><span>已存在则覆盖</span>
+      </label>
       <span class="pass-wrap">
         <input id="f-pass" type="text" placeholder="密码" autocomplete="off"
                autocapitalize="off" autocorrect="off" spellcheck="false" required>
@@ -867,7 +872,10 @@
     btn.textContent = "校验登录…";
     try {
       // 后端会先登录校验，登录不上就不入库
-      const r = await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
+      const r = await api("/api/accounts", {
+        method: "POST",
+        body: JSON.stringify({ username, password, nickname, force: $("f-force").checked }),
+      });
       $("f-user").value = ""; $("f-pass").value = ""; $("f-nick").value = "";
       // 加完一轮把密码框恢复成掩码状态
       $("f-pass").classList.remove("shown");
