@@ -540,6 +540,25 @@ def _launch_task(
         r2 = _time()
         return {k: r1.get(k, 0) + r2.get(k, 0) for k in set(r1) | set(r2)}
 
+    def _run_phase(p: dict, phase: str, logfn) -> dict:
+        """只跑一个阶段：homework 或 time。"""
+        if phase == "homework":
+            return runner.run_homework(
+                client, p["cid"], p["uid"], p["classid"],
+                chapters=p.get("chapters"), units=p.get("units"),
+                accuracy=accuracy,
+                log=logfn, stop=task.stop_token, pause=task.pause_token,
+            )
+        return runner.run_time(
+            client, p["cid"], p["uid"], p["classid"],
+            chapters=p.get("chapters"), units=p.get("units"),
+            total_minutes=p.get("total_minutes", total_minutes),
+            per_unit_minutes=p.get("per_unit_minutes"),
+            random_range=random_range,
+            concurrency=concurrency,
+            log=logfn, stop=task.stop_token, pause=task.pause_token,
+        )
+
     def _prefixed(name: str):
         """并发时每行日志带上课程名，否则几本书的日志混在一起看不懂。"""
         def _log(level: str, msg: str) -> None:
@@ -571,6 +590,31 @@ def _launch_task(
                         for k in agg:
                             agg[k] += res.get(k, 0)
                 task.log("info", f"=== {total} 门课并发结束 ===")
+            elif mode == "both":
+                # 两阶段：先把所有课本的作业刷完，再统一刷时长
+                task.log("info", f"=== 阶段 1/2 · 刷作业（正确率 {accuracy}%）===")
+                for idx, p in enumerate(plans):
+                    if task.stop_token.stopped:
+                        break
+                    name = p.get("name") or p["cid"]
+                    cnt = len(p.get("chapters") or [])
+                    task.log("info", f"--- [{idx + 1}/{total}] 《{name}》{cnt} 节 作业 ---")
+                    res = _run_phase(p, "homework", task.log)
+                    for k in agg:
+                        agg[k] += res.get(k, 0)
+
+                if not task.stop_token.stopped:
+                    task.log("info", "=== 阶段 2/2 · 刷时长 ===")
+                    for idx, p in enumerate(plans):
+                        if task.stop_token.stopped:
+                            break
+                        name = p.get("name") or p["cid"]
+                        cnt = len(p.get("chapters") or [])
+                        task.log("info", f"--- [{idx + 1}/{total}] 《{name}》{cnt} 节 时长 ---")
+                        res = _run_phase(p, "time", task.log)
+                        for k in agg:
+                            agg[k] += res.get(k, 0)
+                task.log("info", "=== 作业和时长都跑完了 ===")
             else:
                 for idx, p in enumerate(plans):
                     if task.stop_token.stopped:
