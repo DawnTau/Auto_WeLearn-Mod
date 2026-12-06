@@ -105,6 +105,12 @@
   /* ---------- controls ---------- */
   .row{display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center}
   .field{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  /* 用 text + CSS 掩码代替 type=password：安卓 WebView 的密码框会禁掉长按粘贴 */
+  .pass-wrap{display:inline-flex;align-items:center;gap:6px;flex:2;min-width:150px}
+  .pass-wrap input{flex:1;min-width:0}
+  #f-pass{-webkit-text-security:disc}
+  #f-pass.shown{-webkit-text-security:none}
+  #f-pass-eye{margin:0;flex:none}
   input,select,textarea,button{font:inherit;color:inherit}
   input,select,textarea{
     border:1px solid var(--line-2);border-radius:var(--r-sm);
@@ -362,7 +368,11 @@
     <h2>添加账号</h2>
     <form id="add-form" class="row">
       <input id="f-user" placeholder="手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
-      <input id="f-pass" type="password" placeholder="密码" autocomplete="current-password" required style="flex:2;min-width:150px">
+      <span class="pass-wrap">
+        <input id="f-pass" type="text" placeholder="密码" autocomplete="off"
+               autocapitalize="off" autocorrect="off" spellcheck="false" required>
+        <button type="button" id="f-pass-eye" class="ghost sm" title="显示/隐藏密码">显示</button>
+      </span>
       <input id="f-nick" placeholder="昵称（可选）" style="flex:1;min-width:100px">
       <button type="submit">添加</button>
     </form>
@@ -813,6 +823,23 @@
 
   // ---------------- 添加 / 导入 ----------------
 
+  // 安卓 WebView 的 type=password 会禁用长按粘贴，所以用 text + CSS 掩码
+  (function initPassField() {
+    const inp = $("f-pass");
+    const eye = $("f-pass-eye");
+    const maskOk = !!(window.CSS && CSS.supports && CSS.supports("-webkit-text-security", "disc"));
+    if (!maskOk) {
+      inp.type = "password";
+      eye.hidden = true;
+      return;
+    }
+    inp.type = "text";
+    eye.addEventListener("click", () => {
+      const shown = inp.classList.toggle("shown");
+      eye.textContent = shown ? "隐藏" : "显示";
+    });
+  })();
+
   $("add-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const username = $("f-user").value.trim();
@@ -828,6 +855,10 @@
       // 后端会先登录校验，登录不上就不入库
       await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
       $("f-user").value = ""; $("f-pass").value = ""; $("f-nick").value = "";
+      // 加完一轮把密码框恢复成掩码状态
+      $("f-pass").classList.remove("shown");
+      const eye = $("f-pass-eye");
+      if (eye) eye.textContent = "显示";
       toast("已添加（登录验证通过）", 3000);
       refreshAccounts();
     } catch (e) {
