@@ -33,7 +33,7 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 
 字段：
   action            "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
-                    | "stop" 停止 | "pause" 暂停 | "resume" 恢复 | "list" 查账号 | "status" 查任务进度/失败情况 | "unknown" 听不懂
+                    | "stop" 停止 | "pause" 暂停 | "resume" 恢复 | "delete" 删账号 | "list" 查账号 | "status" 查任务进度/失败情况 | "unknown" 听不懂
   username          手机号，没有就 null
   password          密码，没有就 null
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
@@ -344,6 +344,15 @@ def parse_fallback(message: str) -> dict:
     else:
         action = "unknown"
 
+    # 删除账号优先级最高，否则「删除 138xxx」会被当成课本名
+    if re.search(r"删除|删掉|移除|去掉", text) and username:
+        action = "delete"
+        course_hints = []
+
+    # 所有账号 + 说了课本 = 一次批量 run
+    if all_accounts and action == "unknown" and course_hints:
+        action = "run"
+
     return _normalize({
         "action": action,
         "username": username,
@@ -371,7 +380,7 @@ def _normalize(plan: dict) -> dict:
             return None
 
     action = str(plan.get("action") or "unknown").strip()
-    if action not in ("add_and_run", "add_only", "run", "stop", "pause", "resume", "list", "status", "unknown"):
+    if action not in ("add_and_run", "add_only", "run", "stop", "pause", "resume", "delete", "list", "status", "unknown"):
         action = "unknown"
 
     mode = plan.get("mode")

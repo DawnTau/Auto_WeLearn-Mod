@@ -418,6 +418,7 @@ def update_account(username: str, body: UpdateAccount):
     if not STORE.update(username, body.password, body.nickname):
         raise HTTPException(status_code=404, detail="账号不存在")
     SESSIONS.pop(username, None)
+    _clear_login_failed(username)
     return {"ok": True}
 
 
@@ -429,6 +430,7 @@ def delete_account(username: str):
     STORE.remove(username)
     SESSIONS.pop(username, None)
     TASKS.pop(username, None)
+    _clear_login_failed(username)
     return {"ok": True}
 
 
@@ -880,6 +882,7 @@ class ChatBody(BaseModel):
 
 # 每个会话记住「上次刷的号 / 课本 / 模式 / 参数」，用户省略时自动补全
 CHAT_MEMORY: Dict[str, dict] = {}
+MEM_LOCK = threading.Lock()   # 多线程下改记忆要加锁
 
 
 def _memory_path():
@@ -905,6 +908,11 @@ def _save_memory() -> None:
     p = _memory_path()
     if not p:
         return
+    with MEM_LOCK:
+        _save_memory_locked(p)
+
+
+def _save_memory_locked(p) -> None:
     try:
         # 只留最近 200 个会话，别无限涨
         if len(CHAT_MEMORY) > 10:
@@ -915,6 +923,19 @@ def _save_memory() -> None:
         tmp.replace(p)
     except Exception:
         pass
+
+
+def _clear_login_failed(username: str) -> None:
+    """账号密码变了或被删了，把各会话里针对它的「登录失败」标记清掉。"""
+    changed = False
+    with MEM_LOCK:
+        for mem in CHAT_MEMORY.values():
+            bad = mem.get("login_failed") or {}
+            if bad.get("username") == username:
+                mem.pop("login_failed", None)
+                changed = True
+    if changed:
+        _save_memory()
 
 
 def _mem(session_id: Optional[str]) -> dict:
@@ -980,10 +1001,11 @@ def _remember(mem: dict, **kw) -> None:
 
 HELP_TEXT = (
     "没太听懂。可以这样说：\n"
-    "· 加账号 13800138000 密码 abc123，课本《新视野大学英语3》，作业刷 95 分\n"
+    "· 加账号 13800138000 密码 abc123，综合教程1，作业刷 95 分\n"
     "· 给 13800138000 刷时长 800 分钟，视听说\n"
-    "· 停止 13800138000\n"
-    "· 有哪些账号"
+    "· 所有账号刷综合教程1\n"
+    "· 现在哪些在跑 / 全部暂停 / 恢复运行\n"
+    "· 停止 13800138000 / 有哪些账号"
 )
 
 
@@ -1037,6 +1059,11 @@ def chat(body: ChatBody):
 
 
 def _chat_impl(body: ChatBody):
+    # 超长输入只取前 3000 字：再长也解析不出更多信息，白烧 token
+    if body.message and len(body.message) > 3000:
+        print(f"[chat] 输入过长（{len(body.message)} 字），截到 3000 字解析", flush=True)
+        body.message = body.message[:3000]
+
     image = (body.image or "").strip() or None
     if image:
         if not image.startswith("data:image/"):
@@ -1085,6 +1112,14 @@ def _chat_impl(body: ChatBody):
             return _chat_reply("现在一个账号都没有。", plan, engine)
         lines = [f"{a['username']}（{a['created_at'][:10] or '日期未知'} 添加）" for a in accs]
         return _chat_reply(f"共 {len(accs)} 个账号：\n" + "\n".join(lines), plan, engine)
+
+    # ---- 删除账号：只指路，不自动删 ----
+    if action == "delete":
+        return _chat_reply(
+            f"删账号要在列表里手动点：找到 {username or '那一行'}，点右边的「删除」。\n"
+            "AI 不自动删号——万一它把正在刷的号删了，课程进度和密码都得重来。",
+            plan, engine,
+        )
 
     # ---- 暂停 / 恢复 ----
     if action in ("pause", "resume"):
