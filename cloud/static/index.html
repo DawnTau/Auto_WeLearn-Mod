@@ -1335,22 +1335,23 @@
       unit.querySelectorAll(".leaf-cb").forEach((cb) => {
         const lab = cb.closest(".leaf");
         const isAssess = !!(lab && lab.querySelector(".flag-assess"));
-        // 考核章节全勾上，不可见的也勾（平台会跳过，但至少要让你看见它被选中）
-        cb.checked = isAssess;
+        // 按原来的逻辑：只勾可见的考核章节
+        cb.checked = isAssess && !lab.classList.contains("hide");
         if (cb.checked) total += 1;
       });
       syncUnitCheckbox(unit);
     });
     updateSelInfo();
-    if (!total) toast("当前没有可见的考核章节", 3000);
+    if (!total) {
+      const hiddenAssess = [...document.querySelectorAll("#tree .leaf")]
+        .filter((l) => l.querySelector(".flag-assess")).length;
+      toast(hiddenAssess
+        ? `考核章节有 ${hiddenAssess} 个，但都不可见（平台会跳过）`
+        : "当前没有考核章节", 4000);
+    }
   }
 
-  $("sel-assess").addEventListener("click", () => {
-    // 考核章节在平台上常是「不可见」，不勾这个等于白选
-    const hidden = $("include-hidden");
-    if (hidden && !hidden.checked) hidden.checked = true;
-    selectOnlyAssess();
-  });
+  $("sel-assess").addEventListener("click", selectOnlyAssess);
 
   // 勾上「跳过考核」立刻把考核章节取消掉，取消勾选就恢复全选
   $("skip-assess").addEventListener("change", () => selectAllVisible());   // 别把事件对象当 root 传进去

@@ -1492,7 +1492,7 @@ def _chat_impl(body: ChatBody):
             continue
 
         chapters: List[dict] = []
-        want_hidden = bool(plan.get("assess_only"))    # 只刷考核时，不可见的也要收
+        want_hidden = False   # 不可见章节一律不刷（用户确认：不可见就算了）
         for unit_key, leaves in (data.get("leaves_by_unit") or {}).items():
             for ch in (leaves or []):
                 if ch.get("isvisible") == "false" and not want_hidden:
@@ -1504,7 +1504,12 @@ def _chat_impl(body: ChatBody):
         # 按「第几单元 / 只刷考核」筛一遍
         chapters = _filter_chapters(chapters, plan.get("unit_scope"), plan.get("assess_only"))
         if not chapters:
-            unmatched.append(f"{hint}（没有可刷章节）")
+            if plan.get("assess_only"):
+                unmatched.append(f"{hint}（没有可见的考核章节）")
+            elif (plan.get("unit_scope") or {}).get("mode") not in (None, "all"):
+                unmatched.append(f"{hint}（指定单元里没有可刷章节）")
+            else:
+                unmatched.append(f"{hint}（没有可刷章节）")
             continue
 
         plans.append({
@@ -1569,7 +1574,7 @@ def _chat_impl(body: ChatBody):
             username, client, "both", plans,
             accuracy=accuracy, total_minutes=requested,
             random_range=0, concurrency=1,
-            include_hidden=bool(plan.get("assess_only")),
+            include_hidden=False,
         )
 
     elif mode == "time":
@@ -1582,7 +1587,7 @@ def _chat_impl(body: ChatBody):
         _launch_task(
             username, client, "time", plans,
             total_minutes=requested, random_range=0, concurrency=1,
-            include_hidden=bool(plan.get("assess_only")),
+            include_hidden=False,
         )
 
     else:
@@ -1592,7 +1597,7 @@ def _chat_impl(body: ChatBody):
             "、".join(f"《{p['name']}》{len(p['chapters'])} 节" for p in plans)
         )
         _launch_task(username, client, "homework", plans, accuracy=accuracy,
-                     include_hidden=bool(plan.get("assess_only")))
+                     include_hidden=False)
 
     if ambiguous:
         lines = []
