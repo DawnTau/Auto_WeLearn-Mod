@@ -508,7 +508,7 @@ def _launch_task(
 
     def _run_one(p: dict, logfn) -> dict:
         """跑一门课。logfn 由调用方决定要不要加课程前缀。"""
-        if mode == "time":
+        def _time():
             return runner.run_time(
                 client, p["cid"], p["uid"], p["classid"],
                 chapters=p.get("chapters"), units=p.get("units"),
@@ -518,12 +518,27 @@ def _launch_task(
                 concurrency=concurrency,
                 log=logfn, stop=task.stop_token, pause=task.pause_token,
             )
-        return runner.run_homework(
-            client, p["cid"], p["uid"], p["classid"],
-            chapters=p.get("chapters"), units=p.get("units"),
-            accuracy=accuracy,
-            log=logfn, stop=task.stop_token, pause=task.pause_token,
-        )
+
+        def _homework():
+            return runner.run_homework(
+                client, p["cid"], p["uid"], p["classid"],
+                chapters=p.get("chapters"), units=p.get("units"),
+                accuracy=accuracy,
+                log=logfn, stop=task.stop_token, pause=task.pause_token,
+            )
+
+        if mode == "time":
+            return _time()
+        if mode == "homework":
+            return _homework()
+
+        # both：先刷作业，再刷时长，两件都做完
+        r1 = _homework()
+        if task.stop_token.stopped:
+            return r1
+        logfn("info", "—— 作业刷完，接着刷时长 ——")
+        r2 = _time()
+        return {k: r1.get(k, 0) + r2.get(k, 0) for k in set(r1) | set(r2)}
 
     def _prefixed(name: str):
         """并发时每行日志带上课程名，否则几本书的日志混在一起看不懂。"""
@@ -626,8 +641,9 @@ def run_task(username: str, body: RunBody):
         plans.append({"cid": cid, "uid": uid, "classid": classid, "name": name,
                       "chapters": chapters, "units": units})
 
+    run_mode = body.mode if body.mode in ("homework", "time", "both") else "homework"
     _launch_task(
-        username, client, body.mode, plans,
+        username, client, run_mode, plans,
         accuracy=accuracy,
         total_minutes=body.total_minutes,
         random_range=body.random_range,
@@ -730,7 +746,7 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
 
         plan = {"cid": cid, "uid": info["uid"], "classid": info["classid"],
                 "name": cname, "chapters": chapters, "units": None}
-        if mode == "time":
+        if mode in ("time", "both"):
             if scope == "per_unit":
                 plan["per_unit_minutes"] = duration
             else:
@@ -828,7 +844,7 @@ def batch_run(body: BatchRunBody):
     names = [u.strip() for u in body.usernames if u and u.strip()]
     if not names:
         raise HTTPException(status_code=400, detail="没有选中账号")
-    mode = "homework" if body.mode == "homework" else "time"
+    mode = body.mode if body.mode in ("homework", "time", "both") else "time"
     scope = body.duration_scope if body.duration_scope in ("total", "per_course", "per_unit") else "total"
 
     started, skipped = [], []
@@ -1365,32 +1381,24 @@ def _chat_impl(body: ChatBody):
     # 没说刷作业还是刷时长时，默认刷时长（配合下面 1200 分钟的默认值）
     mode = plan["mode"] or "time"
 
-    if mode == "time":
+    def _alloc_time():
+        """按口径把时长分到各本书上，返回 (总分钟, 口径, 说明片段, 是否被压过)。"""
         requested = plan["duration_minutes"] or 1200
         scope = plan.get("duration_scope") or "total"
-        if not plan["duration_minutes"]:
-            notes.append("没说时长，默认按 1200 分钟")
-
-        parts = []
-        capped_any = False
+        parts, capped_any = [], False
 
         if scope == "per_unit":
-            # 每个单元各分 requested 分钟
             for p in plans:
                 unit_count = len({ch.get("_unit", 0) for ch in p["chapters"]})
                 p["per_unit_minutes"] = requested
                 parts.append(f"《{p['name']}》{unit_count} 个单元 × {requested} 分钟")
-
         elif scope == "per_course":
-            # 每本书各分 requested 分钟
             for p in plans:
                 p["total_minutes"] = requested
                 b = assistant.plan_time_budget(requested, len(p["chapters"]))
                 capped_any = capped_any or b["capped"]
                 parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
-
         else:
-            # 总共 requested 分钟，按章节数比例分给各本
             total_ch = sum(len(p["chapters"]) for p in plans) or 1
             for p in plans:
                 alloc = max(1, round(requested * len(p["chapters"]) / total_ch))
@@ -1399,15 +1407,38 @@ def _chat_impl(body: ChatBody):
                 capped_any = capped_any or b["capped"]
                 parts.append(f"《{p['name']}》{len(p['chapters'])} 节 × {b['per_course']} 秒")
 
-        scope_label = {"per_unit": "每单元", "per_course": "每本", "total": "总共"}[scope]
-        notes.append(f"{len(plans)} 本，{scope_label} {requested} 分钟：" + "；".join(parts))
+        return requested, scope, parts, capped_any
+
+    scope_label_map = {"per_unit": "每单元", "per_course": "每本", "total": "总共"}
+
+    if mode == "both":
+        # 正确率和时长都说了：先刷作业，再刷时长，两件都做完
+        requested, scope, parts, capped_any = _alloc_time()
+        accuracy = plan["accuracy"] if plan["accuracy"] is not None else 100
+        notes.append(
+            f"{len(plans)} 本，先刷作业（正确率 {accuracy}%），再刷时长"
+            f"（{scope_label_map[scope]} {requested} 分钟）：" + "；".join(parts)
+        )
         if capped_any:
             notes.append("有课本单节超了平台 1800 秒上限，已自动压缩")
+        _launch_task(
+            username, client, "both", plans,
+            accuracy=accuracy, total_minutes=requested,
+            random_range=0, concurrency=1,
+        )
 
+    elif mode == "time":
+        requested, scope, parts, capped_any = _alloc_time()
+        if not plan["duration_minutes"]:
+            notes.append("没说时长，默认按 1200 分钟")
+        notes.append(f"{len(plans)} 本，{scope_label_map[scope]} {requested} 分钟：" + "；".join(parts))
+        if capped_any:
+            notes.append("有课本单节超了平台 1800 秒上限，已自动压缩")
         _launch_task(
             username, client, "time", plans,
             total_minutes=requested, random_range=0, concurrency=1,
         )
+
     else:
         accuracy = plan["accuracy"] if plan["accuracy"] is not None else 100
         notes.append(

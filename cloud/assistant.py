@@ -37,7 +37,9 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
   username          手机号，没有就 null
   password          密码，没有就 null
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
-  mode              "homework" 刷作业 | "time" 刷时长；用户没说清是作业还是时长时留 null（服务端会默认刷时长 1200 分钟）
+  mode              "homework" 刷作业 | "time" 刷时长 | "both" 两样都要；
+                    用户同时给了正确率和时长时必须是 "both"（两件都要做完）；
+                    只说了一样就填那一样；都没说就 null（服务端默认刷时长 1200 分钟）
   accuracy          作业正确率整数 0-100，没说就 null
   duration_minutes  刷时长的分钟数，没说就 null
   duration_scope    duration_minutes 的含义，必须是这三个之一：
@@ -313,6 +315,10 @@ def parse_fallback(message: str) -> dict:
     if mode is None and duration:
         mode = "time"      # 只说了「刷 800 分钟」，没提作业，就按刷时长
 
+    # 正确率和时长都说了 → 两件都要做完
+    if accuracy is not None and duration:
+        mode = "both"
+
     # 所有账号一起刷
     all_accounts = bool(re.search(r"所有账号|全部账号|每个账号|各个账号|所有号|全部号|都刷一遍", text))
 
@@ -384,7 +390,7 @@ def _normalize(plan: dict) -> dict:
         action = "unknown"
 
     mode = plan.get("mode")
-    mode = mode if mode in ("homework", "time") else None
+    mode = mode if mode in ("homework", "time", "both") else None
 
     _u, _p = split_user_pass(plan.get("username"), plan.get("password"))
 

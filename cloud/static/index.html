@@ -402,7 +402,7 @@
       </label>
       <div class="row">
         <label style="flex:1">模式
-          <select id="b-mode"><option value="time">刷时长</option><option value="homework">刷作业</option></select>
+          <select id="b-mode"><option value="time">刷时长</option><option value="homework">刷作业</option><option value="both">两个都刷</option></select>
         </label>
         <label style="flex:1">正确率 %
           <input id="b-acc" type="number" value="100" min="0" max="100">
@@ -472,6 +472,7 @@
       <select id="mode">
         <option value="homework">刷作业</option>
         <option value="time">刷时长</option>
+        <option value="both">两个都刷</option>
       </select>
     </div>
 
@@ -1272,10 +1273,11 @@
   // ---------------- 参数 ----------------
 
   $("mode").addEventListener("change", () => {
-    const isTime = $("mode").value === "time";
-    $("hw-opts").hidden = isTime;
-    $("time-opts").hidden = !isTime;
-    $("start").textContent = isTime ? "开始刷时长" : "开始刷作业";
+    const m = $("mode").value;
+    $("hw-opts").hidden = m === "time";        // both 也要显示正确率
+    $("time-opts").hidden = m === "homework";  // both 也要显示时长
+    $("start").textContent =
+      m === "time" ? "开始刷时长" : m === "homework" ? "开始刷作业" : "开始（作业+时长）";
     updateParallelRow();
   });
 
@@ -1310,13 +1312,14 @@
         units: g.units.length ? g.units : null,
       })),
     };
-    if (mode === "homework") {
+    if (mode !== "time") {
       if ($("acc-mode").value === "random") {
         body.accuracy_range = [Number($("acc-min").value), Number($("acc-max").value)];
       } else {
         body.accuracy = Number($("acc-fixed").value);
       }
-    } else {
+    }
+    if (mode !== "homework") {
       body.total_minutes = Number($("t-min").value);
       body.random_range = Number($("t-rand").value);
       body.concurrency = Number($("t-conc").value);
