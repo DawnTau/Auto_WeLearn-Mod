@@ -1097,15 +1097,16 @@
       const failed = leaves === null || leaves === undefined;
       const items = failed ? [] : leaves;
       const visible = items.filter((l) => l.isvisible !== "false").length;
-      const assessCount = items.filter((l) => l.assess).length;
+      const assessCount = items.filter((l) => assessOf(l)).length;
       const body = failed
         ? `<div class="leaf hide"><span class="dot"></span><span>章节拉取失败，勾选本单元将按整单元处理</span></div>`
         : items.map((l, j) => {
             const loc = l.location || l.name || `章节 ${j + 1}`;
             const done = !String(l.iscomplete || "").includes("未");
             const hidden = l.isvisible === "false";
-            const flag = l.assess
-              ? `<span class="flag-assess" title="平台标记为考核内容">${esc(l.assess)}</span>`
+            const af = assessOf(l);
+            const flag = af
+              ? `<span class="flag-assess" title="平台标记为考核内容">${esc(af)}</span>`
               : "";
             return `<label class="leaf ${done ? "done" : ""} ${hidden ? "hide" : ""}">
               <input type="checkbox" class="leaf-cb" data-c="${esc(co.cid)}" data-u="${u.index}" data-j="${j}">
@@ -1181,6 +1182,14 @@
       if (unitCb) unitCb.checked = leaves.length > 0;
     });
     updateSelInfo();
+  }
+
+  /** 考核标记：后端有 assess 就直接用，没有就从 DisplayAccessStyle 里剥标签 */
+  function assessOf(l) {
+    if (!l) return "";
+    if (l.assess) return l.assess;
+    const style = l.DisplayAccessStyle || "";
+    return style ? style.replace(/<[^>]+>/g, "").trim() : "";
   }
 
   function renderTree() {
@@ -1307,7 +1316,7 @@
     }
     const visible = total - hidden;
     let txt = `已选 ${visible} 个章节`;
-    const assessPicked = groups.reduce((n, g) => n + g.chapters.filter((c) => c.assess).length, 0);
+    const assessPicked = groups.reduce((n, g) => n + g.chapters.filter((c) => assessOf(c)).length, 0);
     if (assessPicked) txt += `（含 ${assessPicked} 个考核）`;
     if (groups.length > 1) txt += `（${groups.length} 门课）`;
     if (hidden) txt += `，${hidden} 个不可见会跳过`;
