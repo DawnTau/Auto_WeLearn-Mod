@@ -586,7 +586,7 @@ class BatchRunBody(BaseModel):
     course_hint: str = ""
     # 单独指定：{"13800138000": "视听说3"}，优先级高于 course_hint
     per_account: Dict[str, str] = {}
-    fallback_all: bool = True      # 匹配不到时，退回刷该账号全部课程
+    fallback_all: bool = False     # 匹配不到时是否退回刷该账号全部课程
     mode: str = "time"             # time / homework
     accuracy: int = 100
     duration_minutes: int = 1200
@@ -775,6 +775,26 @@ def chat(body: ChatBody):
             raise HTTPException(status_code=413, detail="图片太大，前端会先压缩，超过 8MB 请重试")
 
     mem = _mem(body.session_id)
+
+    # 上一轮问了「选哪本」，这一轮如果只回了个数字，就直接接着跑
+    pend = mem.get("pending")
+    if pend:
+        pick = re.fullmatch(r"\s*(?:第)?\s*([1-9]\d*)\s*(?:个|本|册|条)?\s*", body.message or "")
+        options = pend.get("options") or []
+        if pick and 0 <= int(pick.group(1)) - 1 < len(options):
+            chosen = options[int(pick.group(1)) - 1]
+            original = pend.get("message") or ""
+            hint = pend.get("hint") or ""
+            if hint and hint in original:
+                rewritten = original.replace(hint, chosen)
+            else:
+                rewritten = f"{original}（用《{chosen}》）"
+            mem.pop("pending", None)
+            _save_memory()
+            return chat(ChatBody(message=rewritten, history=body.history,
+                                 session_id=body.session_id))
+        mem.pop("pending", None)   # 不是选号，丢掉继续正常解析
+
     plan, engine = assistant.parse(body.message, body.history, image, _mem_context(mem))
     plan = _merge_with_memory(plan, mem, body.message)
     action = plan["action"]
@@ -831,6 +851,35 @@ def chat(body: ChatBody):
         task.status = "stopping"
         task.log("warn", "已请求停止（AI 助手）")
         return _chat_reply(f"已让 {username} 停止，1 秒内生效。", plan, engine)
+
+    # ---- 一句话给所有账号批量起任务 ----
+    if plan.get("all_accounts"):
+        names = [a["username"] for a in STORE.public_list()]
+        if not names:
+            return _chat_reply("还没有账号，先加一个。", plan, engine)
+
+        mode = plan["mode"] or "time"
+        r = batch_run(BatchRunBody(
+            usernames=names,
+            course_hint="、".join(plan.get("course_hints") or []),
+            fallback_all=False,   # 说了具体课程就只跑有这门的
+            mode=mode,
+            accuracy=plan["accuracy"] if plan["accuracy"] is not None else 100,
+            duration_minutes=plan["duration_minutes"] or 1200,
+            duration_scope=plan.get("duration_scope") or "total",
+        ))
+
+        lines = [f"给 {len(names)} 个账号批量启动：成功 {r['started_count']}、跳过 {r['skipped_count']}"]
+        for s in r["started"][:8]:
+            lines.append(f"✓ {s['username']} → {'、'.join(s['courses'])}")
+        if r["started_count"] > 8:
+            lines.append(f"… 还有 {r['started_count'] - 8} 个")
+        for s in r["skipped"][:6]:
+            lines.append(f"✗ {s['username']}：{s['reason']}")
+
+        _remember(mem, mode=mode,
+                  courses=[n for s in r["started"] for n in s["courses"]][:5])
+        return _chat_reply("\n".join(lines), plan, engine, started=True)
 
     if action == "unknown" or not username:
         # 图里认出了课本但没给账号：先把识别结果报给用户，再要账号
@@ -896,12 +945,13 @@ def chat(body: ChatBody):
         cid = str(course.get("cid"))
         cname = course.get("name") or cid
 
-        # 前两名分数接近 = 有歧义，跑完要告诉用户选了哪本、还能选哪些
+        # 前两名分数接近 = 有歧义，先问清楚再跑，不瞎猜
         if len(ranked) > 1 and ranked[1][1] >= 0.4 and (ranked[0][1] - ranked[1][1]) < 0.08:
             ambiguous[hint] = {
                 "chosen": cname,
                 "options": [c.get("name") for c, sc in ranked[:4] if sc >= 0.4],
             }
+            continue
 
         ok, info, msg = client.get_course_info(cid)
         if not ok:
@@ -928,6 +978,21 @@ def chat(body: ChatBody):
             "cid": cid, "uid": info["uid"], "classid": info["classid"],
             "name": cname, "chapters": chapters, "units": None,
         })
+
+    if ambiguous:
+        # 记下来等用户选，这一轮不起任务
+        first_hint = next(iter(ambiguous))
+        info = ambiguous[first_hint]
+        mem["pending"] = {"hint": first_hint, "options": info["options"], "message": body.message}
+        _save_memory()
+        lines = [f"「{h}」有 {len(i['options'])} 本，选哪本？" for h, i in ambiguous.items()]
+        n = 1
+        for h, i in ambiguous.items():
+            for name in i["options"]:
+                lines.append(f"  {n}. 《{name}》")
+                n += 1
+        lines.append("回个数字就行，我接着刷。")
+        return _chat_reply("\n".join(lines), plan, engine)
 
     if not plans:
         names = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:12])

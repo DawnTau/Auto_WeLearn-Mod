@@ -162,7 +162,7 @@
   </section>  <section class="card">
     <h2>添加账号</h2>
     <form id="add-form" class="row">
-      <input id="f-user" placeholder="学号 / 手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
+      <input id="f-user" placeholder="手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
       <input id="f-pass" type="password" placeholder="密码" autocomplete="current-password" required style="flex:2;min-width:150px">
       <input id="f-nick" placeholder="昵称（可选）" style="flex:1;min-width:100px">
       <button type="submit">添加</button>
@@ -511,7 +511,7 @@
         body: JSON.stringify({
           usernames: [...state.picked],
           course_hint: $("b-course").value.trim(),
-          fallback_all: true,
+          fallback_all: false,
           mode: $("b-mode").value,
           accuracy: Number($("b-acc").value) || 100,
           duration_minutes: Number($("b-dur").value) || 1200,

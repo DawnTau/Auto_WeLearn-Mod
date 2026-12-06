@@ -34,7 +34,7 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 字段：
   action            "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
                     | "stop" 停止 | "list" 查账号 | "status" 查任务进度/失败情况 | "unknown" 听不懂
-  username          学号或手机号，没有就 null
+  username          手机号，没有就 null
   password          密码，没有就 null
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
   mode              "homework" 刷作业 | "time" 刷时长；用户没说清是作业还是时长时留 null（服务端会默认刷时长 1200 分钟）
@@ -45,11 +45,12 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
                     "per_course"  每本书各自这么多（用户说「每本 800 分钟」）
                     "per_unit"    每个单元各自这么多（用户说「每个单元刷 30 分钟」）
                     没说就 "total"
+  all_accounts      用户说「所有账号」「全部账号」「每个号」时填 true，否则 false
   reply             用中文一句话说明你打算做什么，给用户看
 
 示例：
-用户：帮我加个号 13800138000 密码 abc123，新视野第三册，作业刷 95 分
-输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hints":["新视野第三册"],"mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加并刷作业，正确率 95%"}
+用户：帮我加个号 13800138000 密码 abc123，综合教程2，作业刷 95 分
+输出：{"action":"add_and_run","username":"13800138000","password":"abc123","course_hints":["综合教程2"],"mode":"homework","accuracy":95,"duration_minutes":null,"reply":"添加并刷作业，正确率 95%"}
 
 用户可能同时发一张图片（课本封面、课程列表截图、教务系统页面）。图里的课本名同样要抽到 course_hints 里。
 
@@ -67,8 +68,8 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
   「那本书」「刚才那本」       → course_hints 留 null
 不要自己编造用户没提过的账号或课本名。
 
-用户：给 13800138000 把新视野第三册和视听说都刷 800 分钟
-输出：{"action":"run","username":"13800138000","password":null,"course_hints":["新视野第三册","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"duration_scope":"total","reply":"两本一共刷 800 分钟"}
+用户：给 13800138000 把综合教程和视听说都刷 800 分钟
+输出：{"action":"run","username":"13800138000","password":null,"course_hints":["综合教程","视听说"],"mode":"time","accuracy":null,"duration_minutes":800,"duration_scope":"total","reply":"两本一共刷 800 分钟"}
 
 用户：给 13800138000 每个单元刷 30 分钟
 输出：{"action":"run","username":"13800138000","password":null,"course_hints":null,"mode":"time","accuracy":null,"duration_minutes":30,"duration_scope":"per_unit","reply":"每个单元刷 30 分钟"}
@@ -197,6 +198,9 @@ _NOISE = (
     # 续刷 / 改参数的说法，别当成课本名
     "改成", "换成", "改为", "换为", "再刷", "再来", "继续", "重刷", "一次",
     "刚才", "那个", "这个", "那本", "这本", "上次", "照旧",
+    # 批量对象
+    "所有账号", "全部账号", "每个账号", "各个账号", "所有号", "全部号", "所有", "全部", "每个", "各个", "都刷一遍",
+    "一遍", "全都", "统统",
 )
 _NOISE_RE = "|".join(re.escape(w) for w in _NOISE)
 
@@ -276,6 +280,9 @@ def parse_fallback(message: str) -> dict:
     if mode is None and duration:
         mode = "time"      # 只说了「刷 800 分钟」，没提作业，就按刷时长
 
+    # 所有账号一起刷
+    all_accounts = bool(re.search(r"所有账号|全部账号|每个账号|各个账号|所有号|全部号|都刷一遍", text))
+
     # 时长口径：每单元 / 每本 / 总共
     scope = "total"
     if re.search(r"每(个)?单元|单元各|按单元", text):
@@ -309,6 +316,7 @@ def parse_fallback(message: str) -> dict:
         "accuracy": accuracy,
         "duration_minutes": duration,
         "duration_scope": scope,
+        "all_accounts": all_accounts,
         "reply": "",
     })
 
@@ -338,6 +346,7 @@ def _normalize(plan: dict) -> dict:
         "password": (str(plan.get("password")) if plan.get("password") else None),
         # 兼容两种写法：course_hints（数组）优先，退回 course_hint（字符串）
         "course_hints": split_hints(plan.get("course_hints") or plan.get("course_hint")),
+        "all_accounts": bool(plan.get("all_accounts")),
         "mode": mode,
         "accuracy": _int(plan.get("accuracy"), 0, 100),
         "duration_minutes": _int(plan.get("duration_minutes"), 1, 100000),
