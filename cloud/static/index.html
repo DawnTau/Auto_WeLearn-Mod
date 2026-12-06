@@ -138,7 +138,7 @@
   /* ---------- AI 助手 ---------- */
   #chat-log{
     display:flex;flex-direction:column;gap:var(--s2);
-    max-height:32vh;min-height:0;overflow:auto;
+    max-height:38vh;min-height:0;overflow:auto;
     margin-bottom:var(--s3);padding-right:2px;
   }
   #chat-log:empty{display:none}
@@ -158,6 +158,13 @@
   }
   .chip:hover{background:#fff;color:var(--pri);border-color:var(--pri-ring)}
   .chat-btns{display:inline-flex;gap:var(--s2);white-space:nowrap}
+  /* 输入框随内容长高，最多 8 行，再多就内部滚动 */
+  .compose{align-items:flex-end}
+  .compose textarea{
+    flex:1;min-width:130px;resize:none;overflow-y:hidden;
+    line-height:1.55;max-height:168px;
+    transition:height .1s ease-out;
+  }
   #chat-session{max-width:170px;padding:6px 9px;font-size:12.5px;border-radius:var(--r-sm)}
   .preview{position:relative;display:inline-block;margin-bottom:var(--s3)}
   .preview img{
@@ -272,7 +279,7 @@
   details summary{cursor:pointer;color:var(--mut);font-size:13px;padding:2px 0}
   details summary:hover{color:var(--txt)}
   code{background:#eef1f4;padding:1px 5px;border-radius:4px;font-size:12px}
-  textarea{width:100%;min-height:96px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+  #bulk{width:100%;min-height:96px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
   .toast{
     position:fixed;left:50%;bottom:24px;transform:translate(-50%,8px);
     background:#1b2027;color:#fff;padding:11px 18px;border-radius:var(--r-md);
@@ -294,7 +301,7 @@
     td.ops{display:flex;gap:4px;justify-content:flex-end}
     button.sm{padding:6px 8px;font-size:11.5px;margin-left:0}
     #log{height:min(40vh,260px);font-size:11.5px}
-    #chat-log{max-height:34vh}
+    #chat-log{max-height:40vh}
     .msg{max-width:92%}
     /* iOS 输入框小于 16px 会触发页面放大 */
     input,select,textarea{font-size:16px}
@@ -333,8 +340,8 @@
       <img id="chat-preview-img" alt="待发送图片" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
       <button id="chat-preview-x" title="移除">×</button>
     </div>
-    <div class="row">
-      <input id="chat-input" placeholder="一句话，或发一张课本截图" style="flex:1;min-width:130px">
+    <div class="row compose">
+      <textarea id="chat-input" rows="1" title="Enter 发送，Shift+Enter 换行" placeholder="说一句话，或发课本截图"></textarea>
       <button id="chat-send">发送</button>
     </div>
     <div class="row" style="margin-top:8px">
@@ -1457,6 +1464,7 @@
     }
 
     $("chat-input").value = "";
+    autoGrow($("chat-input"));
     setChatImage(null);
     $("chat-send").disabled = true;
     const thinking = addMsg("ai", img ? "看图识别中…" : "思考中…");
@@ -1486,6 +1494,17 @@
     }
   }
 
+  /** 输入框随内容长高，超过上限就内部滚动 */
+  function autoGrow(el) {
+    el.style.height = "auto";
+    const max = 168;
+    el.style.height = Math.min(el.scrollHeight, max) + "px";
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  }
+
+  $("chat-input").addEventListener("input", () => autoGrow($("chat-input")));
+  autoGrow($("chat-input"));
+
   $("chat-send").addEventListener("click", () => sendChat($("chat-input").value));
   $("chat-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -1496,6 +1515,7 @@
   document.querySelectorAll(".chip").forEach((b) => {
     b.addEventListener("click", () => {
       $("chat-input").value = b.dataset.t;
+      autoGrow($("chat-input"));
       $("chat-input").focus();
     });
   });
