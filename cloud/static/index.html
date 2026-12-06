@@ -979,13 +979,28 @@
       </label>`;
     }).join("");
 
+    updateParallelRow();
+
     box.querySelectorAll(".course-cb").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        if (cb.checked) state.pickedCourses.add(cb.value);
-        else state.pickedCourses.delete(cb.value);
+      cb.addEventListener("change", async () => {
+        const cid = cb.value;
         cb.closest(".course-item").classList.toggle("on", cb.checked);
+        if (cb.checked) {
+          state.pickedCourses.add(cid);
+          const loaded = state.coursesData.find((c) => c.cid === cid && !c.error && c.unitsMeta.length);
+          if (loaded) appendCourseSection(loaded);   // 数据还在，直接补回来
+          else await loadOneCourse(cid);             // 没加载过，单独拉这一门
+        } else {
+          state.pickedCourses.delete(cid);
+          const sec = $("tree").querySelector(`.tree-course[data-c="${cid}"]`);
+          if (sec) sec.remove();
+          if (!state.coursesData.some((c) => state.pickedCourses.has(c.cid))) {
+            $("tree").innerHTML = `<div class="muted">勾选课程后会自动加载章节</div>`;
+          }
+        }
         updateCourseInfo();
         updateParallelRow();
+        updateSelInfo();
       });
     });
     updateCourseInfo();
@@ -1036,6 +1051,7 @@
       renderTree();
       selectAllVisible();        // 默认全选，省得每次手点
       renderCourses();
+      updateParallelRow();
     } catch (e) {
       $("tree").innerHTML = `<div class="muted">渲染失败：${esc(e.message)}</div>`;
     }
@@ -1043,9 +1059,72 @@
 
   $("load-units").addEventListener("click", loadUnits);
 
-  /** 全选：只勾可见章节；整单元没有可见章节的保持不勾（否则会走整单元兜底空跑） */
-  function selectAllVisible() {
-    $("tree").querySelectorAll(".unit").forEach((unit) => {
+  /** 单门课的章节树 HTML */
+  function courseSectionHtml(co) {
+    const head = `<h3><b>${esc(co.name)}</b>` +
+      (co.error ? `<span class="muted">· 拉取失败</span>`
+                : `<span class="muted">· ${co.unitsMeta.length} 个单元</span>`) + `</h3>`;
+
+    if (co.error) {
+      return `<div class="tree-course" data-c="${esc(co.cid)}">${head}<div class="muted">${esc(co.error)}</div></div>`;
+    }
+    if (!co.unitsMeta.length) {
+      return `<div class="tree-course" data-c="${esc(co.cid)}">${head}<div class="muted">这门课没有单元</div></div>`;
+    }
+
+    const units = co.unitsMeta.map((u) => {
+      const leaves = co.leaves[String(u.index)];
+      const failed = leaves === null || leaves === undefined;
+      const items = failed ? [] : leaves;
+      const visible = items.filter((l) => l.isvisible !== "false").length;
+      const body = failed
+        ? `<div class="leaf hide"><span class="dot"></span><span>章节拉取失败，勾选本单元将按整单元处理</span></div>`
+        : items.map((l, j) => {
+            const loc = l.location || l.name || `章节 ${j + 1}`;
+            const done = !String(l.iscomplete || "").includes("未");
+            const hidden = l.isvisible === "false";
+            return `<label class="leaf ${done ? "done" : ""} ${hidden ? "hide" : ""}">
+              <input type="checkbox" class="leaf-cb" data-c="${esc(co.cid)}" data-u="${u.index}" data-j="${j}">
+              <span class="dot"></span><span>${esc(loc)}${done ? " · 已完成" : ""}${hidden ? " · 不可见" : ""}</span>
+            </label>`;
+          }).join("");
+      return `<div class="unit" data-c="${esc(co.cid)}" data-u="${u.index}">
+        <div class="uh">
+          <input type="checkbox" class="unit-cb" data-c="${esc(co.cid)}" data-u="${u.index}">
+          <b>${esc(u.name)}</b>
+          <span class="muted">${failed ? "拉取失败" : `${visible} 个可见章节`}</span>
+        </div>
+        <div class="leaves">${body}</div>
+      </div>`;
+    }).join("");
+
+    return `<div class="tree-course" data-c="${esc(co.cid)}">${head}${units}</div>`;
+  }
+
+  /** 给一段章节树绑事件（整树渲染和单门追加都用它） */
+  function bindTree(root) {
+    root.querySelectorAll(".uh").forEach((h) => {
+      h.addEventListener("click", (ev) => {
+        if (ev.target.tagName === "INPUT") return;
+        h.parentElement.classList.toggle("open");
+      });
+    });
+    root.querySelectorAll(".unit-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const unit = cb.closest(".unit");
+        unit.querySelectorAll(".leaf-cb").forEach((c) => { c.checked = cb.checked; });
+        updateSelInfo();
+      });
+    });
+    root.querySelectorAll(".leaf-cb").forEach((cb) => {
+      cb.addEventListener("change", updateSelInfo);
+    });
+  }
+
+  /** 全选：只勾可见章节；整单元没有可见章节的保持不勾 */
+  function selectAllVisible(root) {
+    const scope = root || $("tree");
+    scope.querySelectorAll(".unit").forEach((unit) => {
       const leaves = [...unit.querySelectorAll(".leaf-cb")].filter((cb) => {
         const label = cb.closest(".leaf");
         return label && !label.classList.contains("hide");
@@ -1058,76 +1137,72 @@
   }
 
   function renderTree() {
+    const tree = $("tree");
     if (!state.coursesData.length) {
-      $("tree").innerHTML = `<div class="muted">勾选课程后点「加载章节」</div>`;
+      tree.innerHTML = `<div class="muted">勾选课程后会自动加载章节</div>`;
       return;
     }
+    tree.innerHTML = state.coursesData.map(courseSectionHtml).join("");
+    bindTree(tree);
+    selectAllVisible(tree);
+  }
 
-    $("tree").innerHTML = state.coursesData.map((co) => {
-      const head = `<h3><b>${esc(co.name)}</b>` +
-        (co.error ? `<span class="muted">· 拉取失败</span>`
-                  : `<span class="muted">· ${co.unitsMeta.length} 个单元</span>`) + `</h3>`;
+  /** 追加一门课的章节树，不动其他课已勾选的状态 */
+  function appendCourseSection(co) {
+    const tree = $("tree");
+    const old = tree.querySelector(`.tree-course[data-c="${co.cid}"]`);
+    if (old) old.remove();
+    const hint = tree.querySelector(":scope > .muted");
+    if (hint) hint.remove();
 
-      if (co.error) {
-        return `<div class="tree-course">${head}<div class="muted">${esc(co.error)}</div></div>`;
-      }
-      if (!co.unitsMeta.length) {
-        return `<div class="tree-course">${head}<div class="muted">这门课没有单元</div></div>`;
-      }
-
-      const units = co.unitsMeta.map((u) => {
-        const leaves = co.leaves[String(u.index)];
-        const failed = leaves === null || leaves === undefined;
-        const items = failed ? [] : leaves;
-        const visible = items.filter((l) => l.isvisible !== "false").length;
-        const body = failed
-          ? `<div class="leaf hide"><span class="dot"></span><span>章节拉取失败，勾选本单元将按整单元处理</span></div>`
-          : items.map((l, j) => {
-              const loc = l.location || l.name || `章节 ${j + 1}`;
-              const done = !String(l.iscomplete || "").includes("未");
-              const hidden = l.isvisible === "false";
-              return `<label class="leaf ${done ? "done" : ""} ${hidden ? "hide" : ""}">
-                <input type="checkbox" class="leaf-cb" data-c="${esc(co.cid)}" data-u="${u.index}" data-j="${j}">
-                <span class="dot"></span><span>${esc(loc)}${done ? " · 已完成" : ""}${hidden ? " · 不可见" : ""}</span>
-              </label>`;
-            }).join("");
-        return `<div class="unit" data-c="${esc(co.cid)}" data-u="${u.index}">
-          <div class="uh">
-            <input type="checkbox" class="unit-cb" data-c="${esc(co.cid)}" data-u="${u.index}">
-            <b>${esc(u.name)}</b>
-            <span class="muted">${failed ? "拉取失败" : `${visible} 个可见章节`}</span>
-          </div>
-          <div class="leaves">${body}</div>
-        </div>`;
-      }).join("");
-
-      return `<div class="tree-course">${head}${units}</div>`;
-    }).join("");
-
-    $("tree").querySelectorAll(".uh").forEach((h) => {
-      h.addEventListener("click", (ev) => {
-        if (ev.target.tagName === "INPUT") return;
-        h.parentElement.classList.toggle("open");
-      });
-    });
-    $("tree").querySelectorAll(".unit-cb").forEach((cb) => {
-      cb.addEventListener("change", () => {
-        const unit = cb.closest(".unit");
-        unit.querySelectorAll(".leaf-cb").forEach((c) => { c.checked = cb.checked; });
-        updateSelInfo();
-      });
-    });
-    $("tree").querySelectorAll(".leaf-cb").forEach((cb) => {
-      cb.addEventListener("change", updateSelInfo);
-    });
+    tree.insertAdjacentHTML("beforeend", courseSectionHtml(co));
+    const section = tree.querySelector(`.tree-course[data-c="${co.cid}"]`);
+    if (section) {
+      bindTree(section);
+      selectAllVisible(section);
+    }
     updateSelInfo();
   }
 
-  /** 按课程分组收集勾选结果，一门课一组 */
+  /** 勾上一门还没加载的课，就单独把它拉下来 */
+  async function loadOneCourse(cid) {
+    const u = state.current;
+    if (!u) return;
+    const meta = state.courseList.find((c) => c.cid === cid) || { name: cid };
+    toast(`正在加载《${meta.name}》的章节…`, 2000);
+
+    try {
+      const d = await api(`/api/accounts/${encodeURIComponent(u)}/units?cid=${encodeURIComponent(cid)}`);
+      const co = {
+        cid,
+        name: meta.name,
+        uid: String(d.uid || ""),
+        classid: String(d.classid || ""),
+        unitsMeta: (d.units || []).map((x, k) => ({
+          index: k, name: x.name || x.unitname || `单元 ${k + 1}`,
+        })),
+        leaves: d.leaves_by_unit || {},
+        error: "",
+      };
+      const i = state.coursesData.findIndex((x) => x.cid === cid);
+      if (i >= 0) state.coursesData[i] = co;
+      else state.coursesData.push(co);
+
+      appendCourseSection(co);
+      renderCourses();          // 刷新「N 单元」小字
+      updateSelInfo();
+      toast(`《${meta.name}》章节已加载`, 2000);
+    } catch (e) {
+      toast(`《${meta.name}》加载失败：${e.message}`, 4000);
+    }
+  }
+
+  /** 按课程分组收集勾选结果，只收仍然勾着的课 */
   function collectSelection() {
     const out = [];
     for (const co of state.coursesData) {
       if (co.error) continue;
+      if (!state.pickedCourses.has(co.cid)) continue;   // 课程被取消勾选就不跑
       const chapters = [], units = [];
       $("tree").querySelectorAll(`.unit[data-c="${co.cid}"]`).forEach((unitEl) => {
         const unitCb = unitEl.querySelector(".unit-cb");
@@ -1141,7 +1216,7 @@
           if (arr && arr[j]) picked.push(arr[j]);
         });
         if (picked.length) chapters.push(...picked);
-        else units.push(idx);   // 勾了单元但没勾具体章节 → 整单元兜底
+        else units.push(idx);
       });
       if (chapters.length || units.length) {
         out.push({ cid: co.cid, uid: co.uid, classid: co.classid, chapters, units });
@@ -1156,7 +1231,10 @@
     if (!row) return;
     const multi = state.pickedCourses.size > 1;
     row.hidden = !multi;
-    if (!multi) $("t-parallel").checked = false;
+    if (!multi) {
+      const cb = $("t-parallel");
+      if (cb) cb.checked = false;
+    }
   }
 
   function updateSelInfo() {
