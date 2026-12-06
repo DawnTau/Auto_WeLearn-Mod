@@ -67,13 +67,14 @@ app = FastAPI(title="WeLearn 云端控制台", version="1.0.0")
 class Task:
     username: str
     mode: str = ""
-    status: str = "idle"          # idle / running / stopping / done / stopped / error
+    status: str = "idle"          # idle / running / paused / stopping / done / stopped / error
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
     result: Optional[dict] = None
     error: str = ""
     logs: List[dict] = field(default_factory=list)
     stop_token: runner.StopToken = field(default_factory=runner.StopToken)
+    pause_token: runner.PauseToken = field(default_factory=runner.PauseToken)
     thread: Optional[threading.Thread] = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -398,6 +399,7 @@ def _launch_task(
     task.result = None
     task.error = ""
     task.stop_token = runner.StopToken()
+    task.pause_token = runner.PauseToken()
     with task.lock:
         task.logs.clear()
 
@@ -421,14 +423,14 @@ def _launch_task(
                         per_unit_minutes=p.get("per_unit_minutes"),
                         random_range=random_range,
                         concurrency=concurrency,
-                        log=task.log, stop=task.stop_token,
+                        log=task.log, stop=task.stop_token, pause=task.pause_token,
                     )
                 else:
                     res = runner.run_homework(
                         client, p["cid"], p["uid"], p["classid"],
                         chapters=p.get("chapters"), units=p.get("units"),
                         accuracy=accuracy,
-                        log=task.log, stop=task.stop_token,
+                        log=task.log, stop=task.stop_token, pause=task.pause_token,
                     )
 
                 for k in agg:
@@ -452,7 +454,7 @@ def _launch_task(
 @app.post("/api/accounts/{username}/run", dependencies=[Depends(check_auth)])
 def run_task(username: str, body: RunBody):
     task = _task(username)
-    if task.status in ("running", "stopping"):
+    if task.status in ("running", "stopping", "paused"):
         raise HTTPException(status_code=409, detail="该账号已有任务在运行")
 
     if not body.chapters and not body.units:
@@ -508,7 +510,7 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
                        duration: int, scope: str, fallback_all: bool) -> tuple:
     """给一个账号准备好 plans（可能多门课）。返回 (用户名, [课程名], plans, 失败原因)。"""
     task = _task(username)
-    if task.status in ("running", "stopping"):
+    if task.status in ("running", "stopping", "paused"):
         return username, None, None, "已有任务在跑"
 
     try:
@@ -592,6 +594,71 @@ class BatchRunBody(BaseModel):
     duration_minutes: int = 1200
     duration_scope: str = "total"  # total / per_course / per_unit
     concurrency: int = 1
+
+class PauseBody(BaseModel):
+    usernames: List[str] = []
+    action: str = "pause"      # pause / resume
+
+
+def _set_paused(username: str, paused: bool) -> dict:
+    """暂停/恢复一个账号的任务。暂停是原地卡住，不是结束。"""
+    task = TASKS.get(username)
+    if task is None or task.status not in ("running", "paused"):
+        return {"username": username, "ok": False, "reason": "没有在跑的任务"}
+
+    if paused:
+        if task.status == "paused":
+            return {"username": username, "ok": True, "status": "paused"}
+        task.pause_token.pause()
+        task.status = "paused"
+        task.log("info", "已暂停（恢复后从原处继续）")
+    else:
+        if task.status != "paused":
+            return {"username": username, "ok": False, "reason": "任务没在暂停中"}
+        task.pause_token.resume()
+        task.status = "running"
+        task.log("info", "已恢复运行")
+
+    return {"username": username, "ok": True, "status": task.status}
+
+
+@app.post("/api/accounts/{username}/pause", dependencies=[Depends(check_auth)])
+def pause_one(username: str):
+    r = _set_paused(username, True)
+    if not r["ok"]:
+        raise HTTPException(status_code=409, detail=r["reason"])
+    return r
+
+
+@app.post("/api/accounts/{username}/resume", dependencies=[Depends(check_auth)])
+def resume_one(username: str):
+    r = _set_paused(username, False)
+    if not r["ok"]:
+        raise HTTPException(status_code=409, detail=r["reason"])
+    return r
+
+
+@app.post("/api/batch/pause", dependencies=[Depends(check_auth)])
+def batch_pause(body: PauseBody):
+    """批量暂停/恢复。不传 usernames 就作用于所有在跑的任务。"""
+    want_pause = body.action != "resume"
+    names = [u.strip() for u in body.usernames if u and u.strip()]
+    if not names:
+        target = ("running", "paused") if want_pause else ("paused",)
+        names = [u for u, t in TASKS.items() if t.status in target]
+
+    done, skipped = [], []
+    for u in names:
+        r = _set_paused(u, want_pause)
+        (done if r["ok"] else skipped).append(r)
+
+    return {
+        "action": "pause" if want_pause else "resume",
+        "ok_count": len(done),
+        "ok": done,
+        "skipped": skipped,
+    }
+
 
 @app.post("/api/batch/run", dependencies=[Depends(check_auth)])
 def batch_run(body: BatchRunBody):
@@ -808,6 +875,17 @@ def chat(body: ChatBody):
         lines = [f"{a['username']}（{a['created_at'][:10] or '日期未知'} 添加）" for a in accs]
         return _chat_reply(f"共 {len(accs)} 个账号：\n" + "\n".join(lines), plan, engine)
 
+    # ---- 暂停 / 恢复 ----
+    if action in ("pause", "resume"):
+        want_pause = action == "pause"
+        names = [username] if username else []
+        r = batch_pause(PauseBody(usernames=names, action=action))
+        label = "暂停" if want_pause else "恢复"
+        text = f"已{label} {r['ok_count']} 个任务"
+        if r["skipped"]:
+            text += f"；{len(r['skipped'])} 个没动（{r['skipped'][0]['reason']}）"
+        return _chat_reply(text, plan, engine)
+
     # ---- 查进度 ----
     if action == "status":
         accs = STORE.public_list()
@@ -914,7 +992,7 @@ def chat(body: ChatBody):
 
     # ---- 起任务 ----
     task = _task(username)
-    if task.status in ("running", "stopping"):
+    if task.status in ("running", "stopping", "paused"):
         return _chat_reply(f"{username} 已经有任务在跑，先停掉再开。", plan, engine)
 
     try:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import random
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -39,6 +40,33 @@ class StopToken:
     @property
     def stopped(self) -> bool:
         return self._event.is_set()
+
+
+class PauseToken:
+    """可跨线程传递的暂停标志。暂停时阻塞执行线程，恢复后原地继续。"""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def pause(self) -> None:
+        self._event.set()
+
+    def resume(self) -> None:
+        self._event.clear()
+
+    @property
+    def paused(self) -> bool:
+        return self._event.is_set()
+
+    def wait(self, stop: "StopToken") -> bool:
+        """暂停中就在这里卡住，直到恢复或停止。返回 True 表示期间被停止。"""
+        if not self._event.is_set():
+            return stop.stopped
+        while self._event.is_set():
+            if stop.stopped:
+                return True
+            time.sleep(0.2)
+        return stop.stopped
 
 
 def _noop(level: str, message: str) -> None:
@@ -107,6 +135,7 @@ def run_homework(
     accuracy=100,
     log: Optional[LogFn] = None,
     stop: Optional[StopToken] = None,
+    pause: Optional[PauseToken] = None,
 ) -> Dict[str, int]:
     """逐章节提交完成状态与分数。对应 StudyThread.run()。"""
     log = log or _noop
@@ -118,6 +147,11 @@ def run_homework(
         for ch in batch:
             if stop.stopped:
                 return
+            if pause is not None and pause.paused:
+                log("info", "[暂停] 已暂停，恢复后继续")
+                if pause.wait(stop):
+                    return
+                log("info", "[继续] 已恢复")
             loc = ch.get("location") or ch.get("name") or "未知课程"
 
             if ch.get("isvisible") == "false":
@@ -184,6 +218,7 @@ def run_time(
     concurrency: int = 1,
     log: Optional[LogFn] = None,
     stop: Optional[StopToken] = None,
+    pause: Optional[PauseToken] = None,
 ) -> Dict[str, int]:
     """按课程数平分总时长，并发提交学习时长。对应 TimeStudyThread.run()。"""
     log = log or _noop
@@ -250,14 +285,26 @@ def run_time(
         """返回 True=完成 / False=失败 / None=被停止（不计入统计）"""
         if stop.stopped:
             return None
+        if pause is not None and pause.paused:
+            log("info", "[暂停] 已暂停，恢复后继续")
+            if pause.wait(stop):
+                return None
+            log("info", "[继续] 已恢复")
+
         loc = ch.get("location") or "未知课程"
         log("run", f"[并发刷时长] {loc} - {secs}秒")
         try:
             # 把停止标志传下去，让 simulate_time 每秒检查一次，
             # 否则一节 40 分钟的课要等它跑完才响应停止
+            def should_stop_now():
+                # 暂停时在这里卡住，停止仍然能打断
+                if pause is not None and pause.paused:
+                    pause.wait(stop)
+                return stop.stopped
+
             done = client.simulate_time(
                 cid, uid, ch["id"], secs,
-                should_stop=lambda: stop.stopped,
+                should_stop=should_stop_now,
             )
         except Exception as exc:
             log("err", f"[异常] {loc}: {exc}")

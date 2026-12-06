@@ -38,6 +38,7 @@
   .chip{background:#eef1f4;color:var(--txt);font-size:12px;padding:5px 10px;border-radius:99px}
   .chip:hover{background:#e2e6ea}
   .card-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .tag.paused{background:#fff4e5;color:#b26a00}
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:60}
   .modal[hidden]{display:none}
   .modal-box{background:#fff;border-radius:12px;padding:16px;width:100%;max-width:420px;max-height:88vh;overflow:auto}
@@ -219,6 +220,8 @@
     <div class="row" style="margin-bottom:8px">
       <span id="pick-info" class="muted">未选账号</span>
       <button id="batch-btn" disabled>批量启动</button>
+      <button id="batch-pause" class="ghost" disabled>批量暂停</button>
+      <button id="batch-resume" class="ghost" disabled>批量恢复</button>
     </div>
     <table>
       <thead><tr><th style="width:34px"><input type="checkbox" id="acc-all" title="全选"></th><th>用户名</th><th>昵称</th><th class="date">添加</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
@@ -448,7 +451,7 @@
         </tr>`;
       const rows = accs.map((a) => {
         const st = a.task_status || "idle";
-        const label = { idle: "空闲", running: "运行中", stopping: "停止中", done: "已完成", stopped: "已停止", error: "出错" }[st] || st;
+        const label = { idle: "空闲", running: "运行中", paused: "已暂停", stopping: "停止中", done: "已完成", stopped: "已停止", error: "出错" }[st] || st;
         const active = state.current === a.username ? "active" : "";
         return `<tr class="day-row ${active}" data-day="${esc(day)}"${open ? "" : " hidden"}>
           <td><input type="checkbox" class="acc-cb" value="${esc(a.username)}"${state.picked.has(a.username) ? " checked" : ""}></td>
@@ -473,6 +476,8 @@
     const n = state.picked.size;
     $("pick-info").textContent = n ? `已选 ${n} 个账号` : "未选账号";
     $("batch-btn").disabled = n === 0;
+    $("batch-pause").disabled = n === 0;
+    $("batch-resume").disabled = n === 0;
   }
 
   $("acc-body").addEventListener("change", (ev) => {
@@ -492,6 +497,27 @@
     });
     updatePick();
   });
+
+  async function doBatchPause(action) {
+    const names = [...state.picked];
+    const label = action === "resume" ? "恢复" : "暂停";
+    try {
+      const r = await api("/api/batch/pause", {
+        method: "POST",
+        body: JSON.stringify({ usernames: names, action }),
+      });
+      const tail = r.skipped.length
+        ? `；跳过 ${r.skipped.length} 个（${r.skipped[0].reason}）`
+        : "";
+      toast(`已${label} ${r.ok_count} 个任务${tail}`, 4000);
+      await refreshAccounts();
+    } catch (e) {
+      toast(`${label}失败：${e.message}`, 4000);
+    }
+  }
+
+  $("batch-pause").addEventListener("click", () => doBatchPause("pause"));
+  $("batch-resume").addEventListener("click", () => doBatchPause("resume"));
 
   $("batch-btn").addEventListener("click", () => {
     $("batch-count").textContent = `（${state.picked.size} 个账号）`;
