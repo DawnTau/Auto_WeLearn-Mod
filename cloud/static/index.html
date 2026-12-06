@@ -27,7 +27,7 @@
   header .pill{background:rgba(255,255,255,.18);padding:3px 10px;border-radius:99px;font-size:12px}
   header .pill-btn{background:rgba(255,255,255,.92);color:var(--pri);padding:5px 12px;border-radius:99px;font-size:12px;font-weight:600}
   .tip{background:#fff8e1;border-bottom:1px solid #f0e0b0;color:#7a5c00;padding:10px 16px;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-  #chat-log{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto;margin-bottom:10px}
+  #chat-log{display:flex;flex-direction:column;gap:8px;max-height:46vh;min-height:120px;overflow:auto;margin-bottom:10px}
   #chat-log:empty{display:none}
   .msg{max-width:88%;padding:8px 12px;border-radius:10px;font-size:13px;white-space:pre-wrap;word-break:break-word;line-height:1.55}
   .msg.user{align-self:flex-end;background:#e3f0fb;color:#10426e}
@@ -139,11 +139,11 @@
     </div>
     <div class="row">
       <input id="chat-input" placeholder="一句话，或发一张课本截图" style="flex:1;min-width:110px">
-      <span class="chat-btns">
-        <button id="chat-image-btn" class="ghost" title="从相册或文件里选图">图片</button>
-        <button id="chat-camera-btn" class="ghost" title="拍照">拍照</button>
-        <button id="chat-send">发送</button>
-      </span>
+      <button id="chat-send">发送</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="chat-image-btn" class="ghost" title="从相册或文件里选图">图片</button>
+      <button id="chat-camera-btn" class="ghost" title="拍照">拍照</button>
     </div>
     <input type="file" id="chat-file" accept="image/*" hidden>
     <input type="file" id="chat-cam" accept="image/*" capture="environment" hidden>

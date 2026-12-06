@@ -53,6 +53,13 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 
 用户可能同时发一张图片（课本封面、课程列表截图、教务系统页面）。图里的课本名同样要抽到 course_hints 里。
 
+硬规则（违反就会出错）：
+1. course_hints 里的名字必须能在用户这句话里找到，或者来自图片。**绝对不许编造**用户没提过的课本。
+2. 只要句子里出现「分钟」「小时」「h」，mode 必须是 "time"。
+3. 出现「作业」「正确率」「分数」「做题」，mode 必须是 "homework"。
+4. 用户说「每个单元」「每单元」→ duration_scope="per_unit"；「每本」「每门」「各本」→ "per_course"；否则 "total"。
+5. 不确定的字段一律填 null，不要猜。
+
 重要：用户说话会省略和指代。遇到下面这些，结合【会话已知】把没说的字段留 null，由服务端补全：
   「再刷一次」「继续」        → action 按上次的模式，其余留 null
   「换成 800 分钟」「改成作业」→ 只填改动的那个字段，其余留 null
@@ -65,6 +72,12 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 
 用户：给 13800138000 每个单元刷 30 分钟
 输出：{"action":"run","username":"13800138000","password":null,"course_hints":null,"mode":"time","accuracy":null,"duration_minutes":30,"duration_scope":"per_unit","reply":"每个单元刷 30 分钟"}
+
+用户：把视听说和综合教程都刷 600 分钟
+输出：{"action":"run","username":null,"password":null,"course_hints":["视听说","综合教程"],"mode":"time","accuracy":null,"duration_minutes":600,"duration_scope":"total","reply":"两本一共 600 分钟"}
+
+用户：那本书作业刷 90 分
+输出：{"action":"run","username":null,"password":null,"course_hints":null,"mode":"homework","accuracy":90,"duration_minutes":null,"duration_scope":"total","reply":"按上次的课本刷作业 90%"}
 """
 
 
@@ -331,6 +344,36 @@ def _normalize(plan: dict) -> dict:
     }
 
 
+def _grounded(hint: str, message: str) -> bool:
+    """课本名必须在用户原话里能找到痕迹，否则视为模型编造。
+
+    允许部分重合：用户说「视听说」，模型给「新视野大学英语视听说教程 3」也算对。
+    """
+    h = _norm_name(hint)
+    m = _norm_name(message)
+    if not h or not m:
+        return True
+    if h in m or m in h:
+        return True
+    for i in range(len(h) - 1):
+        if h[i:i + 2] in m:
+            return True
+    return False
+
+
+def _drop_hallucinated(plan: dict, message: str, image: Optional[str]) -> dict:
+    """没有图片时，把原话里找不到的课本名剔掉。"""
+    if image:
+        return plan
+    hints = plan.get("course_hints") or []
+    if not hints:
+        return plan
+    kept = [h for h in hints if _grounded(h, message)]
+    if len(kept) != len(hints):
+        plan["course_hints"] = kept
+        plan["_dropped"] = [h for h in hints if h not in kept]
+    return plan
+
 def parse(message: str, history: Optional[List[dict]] = None, image: Optional[str] = None, context: Optional[str] = None) -> Tuple[dict, str]:
     """返回 (plan, 解析器名)。LLM 挂了自动退回规则解析。
 
@@ -338,7 +381,7 @@ def parse(message: str, history: Optional[List[dict]] = None, image: Optional[st
     """
     if llm_available():
         try:
-            return parse_with_llm(message, history, image, context), "llm"
+            return _drop_hallucinated(parse_with_llm(message, history, image, context), message, image), "llm"
         except Exception as exc:
             # 别静默吞掉，出问题要能在服务日志里看到
             print(f"[assistant] LLM 解析失败，退回规则：{type(exc).__name__}: {exc}", flush=True)
@@ -346,7 +389,7 @@ def parse(message: str, history: Optional[List[dict]] = None, image: Optional[st
     if image and not plan["course_hints"]:
         plan["action"] = "unknown"
         plan["reply"] = "看图需要大模型，现在没连上，请直接把课本名打出来"
-    return plan, "rule"
+    return _drop_hallucinated(plan, message, image), "rule"
 
 
 # --------------------------------------------------------------------------- #

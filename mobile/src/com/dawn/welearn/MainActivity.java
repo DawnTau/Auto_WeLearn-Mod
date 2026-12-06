@@ -3,14 +3,18 @@ package com.dawn.welearn;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -20,12 +24,17 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 
+import java.io.File;
+import java.io.FileOutputStream;
+
 /**
  * WeLearn 控制台的手机壳。
  *
  * 全屏 WebView 指向云端控制台。首次启动弹原生输入框要令牌，
  * 之后靠 WebView 的 localStorage 记住，不再打扰。
- * 服务器端改页面，手机端不用重新装 APK。
+ *
+ * 注意：WebView 里的 <input type="file"> 必须由宿主实现 onShowFileChooser，
+ * 否则点「图片」「拍照」不会有任何反应。
  */
 public class MainActivity extends Activity {
 
@@ -35,7 +44,12 @@ public class MainActivity extends Activity {
     private static final String PREFS = "cfg";
     private static final String KEY_TOKEN = "token";
 
+    private static final int REQ_FILE = 1001;
+
     private WebView web;
+    private ValueCallback<Uri[]> filePathCallback;
+    private Uri cameraUri;          // 拍照输出（MediaStore 记录）
+    private File cameraFile;        // 缩略图兜底用
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -80,7 +94,45 @@ public class MainActivity extends Activity {
             }
         });
 
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            /** 关键：不实现这个，页面里的 <input type=file> 点了没反应 */
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                    filePathCallback = null;
+                }
+                filePathCallback = callback;
+
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+
+                Intent chooser = Intent.createChooser(pick, "选择图片");
+
+                // 带 capture 的 input：把相机也放进选择器
+                boolean wantCamera = false;
+                try {
+                    wantCamera = params != null && params.isCaptureEnabled();
+                } catch (Throwable ignored) { }
+
+                if (wantCamera) {
+                    Intent shot = buildCameraIntent();
+                    if (shot != null) {
+                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{ shot });
+                    }
+                }
+
+                try {
+                    startActivityForResult(chooser, REQ_FILE);
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
 
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
 
@@ -96,6 +148,69 @@ public class MainActivity extends Activity {
             // 令牌已在 localStorage 里，直接开
             web.loadUrl(START_URL);
         }
+    }
+
+    /** 构造拍照 Intent：优先输出到 MediaStore（全尺寸），失败则退回缩略图 */
+    private Intent buildCameraIntent() {
+        cameraUri = null;
+        cameraFile = null;
+        try {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, "awl_" + System.currentTimeMillis() + ".jpg");
+            v.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            Uri out = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (out != null) {
+                cameraUri = out;
+                Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                i.putExtra(MediaStore.EXTRA_OUTPUT, out);
+                i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                return i;
+            }
+        } catch (Throwable ignored) {
+            // 老系统没存储权限时会走到这里
+        }
+        // 兜底：不带 EXTRA_OUTPUT，拿回缩略图
+        try {
+            return new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQ_FILE) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+
+        Uri[] result = null;
+        if (resultCode == RESULT_OK) {
+            if (data != null && data.getData() != null) {
+                result = new Uri[]{ data.getData() };          // 相册/文件
+            } else if (cameraUri != null) {
+                result = new Uri[]{ cameraUri };               // 相机（全尺寸）
+            } else if (data != null && data.getExtras() != null
+                    && data.getExtras().get("data") instanceof Bitmap) {
+                // 相机缩略图兜底：落到缓存文件再回传
+                Bitmap bmp = (Bitmap) data.getExtras().get("data");
+                try {
+                    File f = new File(getCacheDir(), "cam_" + System.currentTimeMillis() + ".jpg");
+                    FileOutputStream fos = new FileOutputStream(f);
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+                    fos.close();
+                    cameraFile = f;
+                    result = new Uri[]{ Uri.fromFile(f) };
+                } catch (Exception ignored) { }
+            }
+        }
+
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(result);
+            filePathCallback = null;
+        }
+        cameraUri = null;
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     /** 首次使用：原生输入框要令牌，避免 WebView 里那个丑的 JS prompt */
@@ -160,6 +275,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
         if (web != null) {
             web.setWebChromeClient(null);
             web.destroy();
