@@ -180,6 +180,7 @@ class RunBody(BaseModel):
     total_minutes: int = 1200
     random_range: int = 0
     concurrency: int = 1
+    course_concurrency: bool = False   # 多门课是否并发跑
 
 
 # --------------------------------------------------------------------------- #
@@ -387,6 +388,7 @@ def _launch_task(
     total_minutes: int = 1200,
     random_range: int = 0,
     concurrency: int = 1,
+    parallel_courses: bool = False,
 ) -> Task:
     """起一个任务线程，按顺序跑完 plans 里的每一本书。
 
@@ -405,38 +407,67 @@ def _launch_task(
     with task.lock:
         task.logs.clear()
 
+    def _run_one(p: dict, logfn) -> dict:
+        """跑一门课。logfn 由调用方决定要不要加课程前缀。"""
+        if mode == "time":
+            return runner.run_time(
+                client, p["cid"], p["uid"], p["classid"],
+                chapters=p.get("chapters"), units=p.get("units"),
+                total_minutes=p.get("total_minutes", total_minutes),
+                per_unit_minutes=p.get("per_unit_minutes"),
+                random_range=random_range,
+                concurrency=concurrency,
+                log=logfn, stop=task.stop_token, pause=task.pause_token,
+            )
+        return runner.run_homework(
+            client, p["cid"], p["uid"], p["classid"],
+            chapters=p.get("chapters"), units=p.get("units"),
+            accuracy=accuracy,
+            log=logfn, stop=task.stop_token, pause=task.pause_token,
+        )
+
+    def _prefixed(name: str):
+        """并发时每行日志带上课程名，否则几本书的日志混在一起看不懂。"""
+        def _log(level: str, msg: str) -> None:
+            task.log(level, f"[{name}] {msg}")
+        return _log
+
     def work() -> None:
         agg = {"way1_succeed": 0, "way1_failed": 0, "way2_succeed": 0, "way2_failed": 0}
         try:
             total = len(plans)
-            for idx, p in enumerate(plans):
-                if task.stop_token.stopped:
-                    break
-                if total > 1:
-                    name = p.get("name") or p["cid"]
-                    cnt = len(p.get("chapters") or [])
-                    task.log("info", f"=== [{idx + 1}/{total}] 《{name}》{cnt} 个章节 ===")
+            parallel = parallel_courses and total > 1
 
-                if mode == "time":
-                    res = runner.run_time(
-                        client, p["cid"], p["uid"], p["classid"],
-                        chapters=p.get("chapters"), units=p.get("units"),
-                        total_minutes=p.get("total_minutes", total_minutes),
-                        per_unit_minutes=p.get("per_unit_minutes"),
-                        random_range=random_range,
-                        concurrency=concurrency,
-                        log=task.log, stop=task.stop_token, pause=task.pause_token,
-                    )
-                else:
-                    res = runner.run_homework(
-                        client, p["cid"], p["uid"], p["classid"],
-                        chapters=p.get("chapters"), units=p.get("units"),
-                        accuracy=accuracy,
-                        log=task.log, stop=task.stop_token, pause=task.pause_token,
-                    )
-
-                for k in agg:
-                    agg[k] += res.get(k, 0)
+            if parallel:
+                names = [p.get("name") or p["cid"] for p in plans]
+                task.log("info", f"=== 并发跑 {total} 门课：{'、'.join('《' + n + '》' for n in names)} ===")
+                with ThreadPoolExecutor(max_workers=min(total, 4)) as pool:
+                    futures = []
+                    for p in plans:
+                        name = p.get("name") or p["cid"]
+                        cnt = len(p.get("chapters") or [])
+                        task.log("info", f"--- 《{name}》{cnt} 个章节 ---")
+                        futures.append(pool.submit(_run_one, p, _prefixed(name)))
+                    for fut in futures:
+                        try:
+                            res = fut.result()
+                        except Exception as exc:
+                            task.log("err", f"某门课异常：{exc}")
+                            continue
+                        for k in agg:
+                            agg[k] += res.get(k, 0)
+                task.log("info", f"=== {total} 门课并发结束 ===")
+            else:
+                for idx, p in enumerate(plans):
+                    if task.stop_token.stopped:
+                        break
+                    if total > 1:
+                        name = p.get("name") or p["cid"]
+                        cnt = len(p.get("chapters") or [])
+                        task.log("info", f"=== [{idx + 1}/{total}] 《{name}》{cnt} 个章节 ===")
+                    res = _run_one(p, task.log)
+                    for k in agg:
+                        agg[k] += res.get(k, 0)
 
             task.result = agg
             task.status = "stopped" if task.stop_token.stopped else "done"
@@ -502,9 +533,11 @@ def run_task(username: str, body: RunBody):
         total_minutes=body.total_minutes,
         random_range=body.random_range,
         concurrency=body.concurrency,
+        parallel_courses=body.course_concurrency,
     )
 
-    return {"ok": True, "status": "running", "courses": [p["name"] for p in plans]}
+    return {"ok": True, "status": "running", "courses": [p["name"] for p in plans],
+            "parallel": bool(body.course_concurrency and len(plans) > 1)}
 
 
 @app.post("/api/accounts/{username}/stop", dependencies=[Depends(check_auth)])

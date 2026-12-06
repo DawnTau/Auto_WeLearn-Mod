@@ -485,8 +485,16 @@
         <input id="t-min" type="number" value="1200" min="1" max="1200" style="width:90px"></span>
       <span class="field"><label class="muted">±</label>
         <input id="t-rand" type="number" value="0" min="0" style="width:80px"></span>
-      <span class="field"><label class="muted">并发</label>
+      <span class="field"><label class="muted">章节并发</label>
         <input id="t-conc" type="number" value="1" min="1" max="32" style="width:80px"></span>
+    </div>
+
+    <div class="row" id="course-parallel-row" style="margin-bottom:10px">
+      <label class="field" title="勾选后多本书同时刷；不勾则一本刷完再刷下一本">
+        <input type="checkbox" id="t-parallel">
+        <span>多本并发</span>
+      </label>
+      <span class="muted">勾选时日志每行带《书名》前缀，几本书混着看也不乱</span>
     </div>
 
     <div class="row" style="margin-bottom:12px">
@@ -971,6 +979,7 @@
         else state.pickedCourses.delete(cb.value);
         cb.closest(".course-item").classList.toggle("on", cb.checked);
         updateCourseInfo();
+        updateParallelRow();
       });
     });
     updateCourseInfo();
@@ -1135,6 +1144,15 @@
     return out;
   }
 
+  /** 只有勾了多门课，「多本并发」才有意义 */
+  function updateParallelRow() {
+    const row = $("course-parallel-row");
+    if (!row) return;
+    const multi = state.pickedCourses.size > 1;
+    row.hidden = !multi;
+    if (!multi) $("t-parallel").checked = false;
+  }
+
   function updateSelInfo() {
     const groups = collectSelection();
     let total = 0, hidden = 0, unitFallback = 0;
@@ -1165,6 +1183,7 @@
     $("hw-opts").hidden = isTime;
     $("time-opts").hidden = !isTime;
     $("start").textContent = isTime ? "开始刷时长" : "开始刷作业";
+    updateParallelRow();
   });
 
   $("acc-mode").addEventListener("change", () => {
@@ -1208,6 +1227,7 @@
       body.total_minutes = Number($("t-min").value);
       body.random_range = Number($("t-rand").value);
       body.concurrency = Number($("t-conc").value);
+      body.course_concurrency = $("t-parallel").checked;
     }
 
     $("start").disabled = true;
