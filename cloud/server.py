@@ -168,7 +168,9 @@ class UpdateAccount(BaseModel):
 
 class RunBody(BaseModel):
     mode: str = "homework"                 # homework / time
-    cid: str
+    # 多门课一起刷：每项 {cid, uid?, classid?, chapters?, units?}
+    courses: Optional[List[dict]] = None
+    cid: str = ""
     uid: Optional[str] = None
     classid: Optional[str] = None
     chapters: Optional[List[dict]] = None
@@ -457,33 +459,52 @@ def run_task(username: str, body: RunBody):
     if task.status in ("running", "stopping", "paused"):
         raise HTTPException(status_code=409, detail="该账号已有任务在运行")
 
-    if not body.chapters and not body.units:
-        raise HTTPException(status_code=400, detail="请至少选择一个章节或单元")
-
     client = get_client(username)
-
-    uid, classid = body.uid, body.classid
-    if not uid or not classid:
-        ok, info, msg = client.get_course_info(body.cid)
-        if not ok:
-            raise HTTPException(status_code=502, detail=msg)
-        uid, classid = info["uid"], info["classid"]
-
     accuracy = body.accuracy_range if body.accuracy_range else body.accuracy
 
+    # 新格式：一次带多门课；老格式（单 cid）继续兼容
+    if body.courses:
+        raw = [c for c in body.courses if c.get("cid")]
+    elif body.cid:
+        raw = [{"cid": body.cid, "uid": body.uid, "classid": body.classid,
+                "chapters": body.chapters, "units": body.units}]
+    else:
+        raise HTTPException(status_code=400, detail="没有指定课程")
+
+    if not raw:
+        raise HTTPException(status_code=400, detail="没有指定课程")
+
+    plans: List[dict] = []
+    for c in raw:
+        cid = str(c.get("cid"))
+        chapters = c.get("chapters") or None
+        units = c.get("units") or None
+        if not chapters and not units:
+            raise HTTPException(status_code=400, detail=f"课程 {cid} 没选章节或单元")
+
+        uid = c.get("uid")
+        classid = c.get("classid")
+        name = c.get("name") or ""
+        if not uid or not classid or not name:
+            ok, info, msg = client.get_course_info(cid)
+            if not ok:
+                raise HTTPException(status_code=502, detail=f"课程 {cid}：{msg}")
+            uid = uid or info["uid"]
+            classid = classid or info["classid"]
+            name = name or info.get("name") or cid
+
+        plans.append({"cid": cid, "uid": uid, "classid": classid, "name": name,
+                      "chapters": chapters, "units": units})
+
     _launch_task(
-        username, client, body.mode,
-        [{
-            "cid": body.cid, "uid": uid, "classid": classid, "name": "",
-            "chapters": body.chapters, "units": body.units,
-        }],
+        username, client, body.mode, plans,
         accuracy=accuracy,
         total_minutes=body.total_minutes,
         random_range=body.random_range,
         concurrency=body.concurrency,
     )
 
-    return {"ok": True, "status": "running"}
+    return {"ok": True, "status": "running", "courses": [p["name"] for p in plans]}
 
 
 @app.post("/api/accounts/{username}/stop", dependencies=[Depends(check_auth)])
