@@ -562,6 +562,7 @@
     openDays: new Map(),   // 日期分组的展开状态
     sessions: [],          // AI 会话列表
     sessionId: null,       // 当前会话 id
+    chatBusy: false,       // AI 请求是否在飞
     picked: new Set(),     // 批量启动勾选的账号
     courseList: [],        // 该账号的课程列表
     pickedCourses: new Set(),  // 勾选的课程（可多门）
@@ -583,13 +584,22 @@
     if (state.token) headers["x-auth-token"] = state.token;
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
 
+    // 手机切屏时请求可能被系统挂起，没超时就会一直卡着
+    const timeout = opts.timeout || 30000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+
     let res;
     try {
-      res = await fetch(path, Object.assign({}, opts, { headers }));
+      res = await fetch(path, Object.assign({}, opts, { headers, signal: ctrl.signal }));
     } catch (e) {
-      // 浏览器只会给 "Failed to fetch"，对用户没有信息量，换成能照做的提示
-      throw new Error("连不上服务：SSH 隧道可能已断开，或安全组没放行 8848");
+      clearTimeout(timer);
+      if (e && e.name === "AbortError") {
+        throw new Error(`请求超时（${Math.round(timeout / 1000)} 秒）`);
+      }
+      throw new Error("网络中断，请重试");
     }
+    clearTimeout(timer);
     if (res.status === 401) {
       const t = prompt("需要访问令牌（AUTOWL_TOKEN）：");
       if (t) {
@@ -1714,11 +1724,35 @@
     autoGrow($("chat-input"));
     setChatImage(null);
     $("chat-send").disabled = true;
+    state.chatBusy = true;
     const thinking = addMsg("ai", img ? "看图识别中…" : "思考中…");
     try {
       const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-8), session_id: state.sessionId };
       if (img) payload.image = img;
-      const r = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
+
+      // 手机切屏会把请求挂起，网络错误自动重试两次
+      let r = null, lastErr = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          r = await api("/api/chat", {
+            method: "POST",
+            body: JSON.stringify(payload),
+            timeout: 90000,
+          });
+          break;
+        } catch (e) {
+          lastErr = e;
+          const msg = String(e.message || "");
+          // 业务错误（比如「该账号已有任务在跑」）重试也没用
+          if (!/网络中断|请求超时/.test(msg)) throw e;
+          if (attempt < 3) {
+            thinking.textContent = `${msg}，第 ${attempt + 1} 次重试…`;
+            await new Promise((res) => setTimeout(res, 1200 * attempt));
+          }
+        }
+      }
+      if (!r) throw lastErr || new Error("请求失败");
+
       thinking.remove();
       const reply = r.reply || "(无回复)";
       addMsg("ai", reply);
@@ -1736,6 +1770,7 @@
       addMsg("ai", e.message, true);
       if (sess) { sess.msgs.push({ role: "ai", text: "（出错）" + e.message, img: "" }); saveSessions(); }
     } finally {
+      state.chatBusy = false;
       $("chat-send").disabled = false;
       $("chat-input").focus();
     }
@@ -1751,6 +1786,18 @@
 
   $("chat-input").addEventListener("input", () => autoGrow($("chat-input")));
   autoGrow($("chat-input"));
+
+  // 切屏回来：请求可能已被系统掐断，别让发送按钮一直灰着
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (state.chatBusy) return;
+    if ($("chat-send").disabled) {
+      $("chat-send").disabled = false;
+      const last = $("chat-log").lastElementChild;
+      if (last && /思考中|识别中|重试/.test(last.textContent || "")) last.remove();
+      toast("刚才的请求中断了，再发一次就行", 3500);
+    }
+  });
 
   $("chat-send").addEventListener("click", () => sendChat($("chat-input").value));
   $("chat-input").addEventListener("keydown", (e) => {
