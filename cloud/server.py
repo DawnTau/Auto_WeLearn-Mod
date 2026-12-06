@@ -987,6 +987,16 @@ HELP_TEXT = (
 )
 
 
+def _mask(pw: str) -> str:
+    """回显密码时只露首尾，够看出拆没拆错就行。"""
+    pw = pw or ""
+    if len(pw) <= 2:
+        return "*" * len(pw)
+    if len(pw) <= 6:
+        return pw[0] + "*" * (len(pw) - 2) + pw[-1]
+    return pw[:2] + "*" * (len(pw) - 4) + pw[-2:]
+
+
 def _chat_reply(text: str, plan: dict, engine: str, started: bool = False, extra: Optional[dict] = None):
     payload = {"reply": text, "plan": plan, "engine": engine, "started": started}
     if extra:
@@ -996,6 +1006,21 @@ def _chat_reply(text: str, plan: dict, engine: str, started: bool = False, extra
 
 @app.post("/api/chat", dependencies=[Depends(check_auth)])
 def chat(body: ChatBody):
+    """兜底包一层：AI 链路上任何未预期异常都变成一句人话，不要甩 500 给用户。"""
+    try:
+        return _chat_impl(body)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"[chat] 未捕获异常：{type(exc).__name__}: {exc}", flush=True)
+        return _chat_reply(
+            f"处理时出了点问题（{type(exc).__name__}）：{exc}\n"
+            "可以直接用页面上的「添加账号」表单，或者换个说法再发一次。",
+            {}, "error",
+        )
+
+
+def _chat_impl(body: ChatBody):
     image = (body.image or "").strip() or None
     if image:
         if not image.startswith("data:image/"):
@@ -1153,14 +1178,22 @@ def chat(body: ChatBody):
             notes.append(f"账号 {username} 已在库里，直接用")
         else:
             # 没加过、或密码变了：先登录校验，登录得上才入库（和网页添加一致）
-            ok_login, msg, client = runner.login(username, pw)
+            try:
+                ok_login, msg, client = runner.login(username, pw)
+            except Exception as exc:
+                return _chat_reply(
+                    f"登录 {username} 时网络异常：{type(exc).__name__}: {exc}\n"
+                    "稍等几秒再发一次；反复失败就检查服务器能不能访问 WeLearn。",
+                    plan, engine,
+                )
             if not ok_login:
                 if acc:
                     notes.append(f"{username} 已在库里，但新密码登录失败（{msg}），沿用原密码")
                 else:
                     return _chat_reply(
                         f"{username} 登录失败，没加：{msg}\n"
-                        "检查一下手机号和密码是不是连在一起被拆错了。",
+                        f"我理解成：手机号「{username}」，密码「{_mask(pw)}」。\n"
+                        "如果密码拆错了，把它用引号包起来重发，例如：密码 \"abc 123\"",
                         plan, engine,
                     )
             else:

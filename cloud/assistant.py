@@ -261,11 +261,17 @@ def parse_fallback(message: str) -> dict:
         if m:
             username = m.group(1)
 
-    # 密码：关键词后面那段
+    # 密码：优先取引号里的内容（允许空格和特殊字符）
     password = None
-    m = re.search(r"密码(?:是|为|:|：)?\s*([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
+    m = re.search(r"""密码(?:是|为|:|：)?\s*["'\u201c\u201d\u2018\u2019]([^"'\u201c\u201d\u2018\u2019]{1,64})["'\u201c\u201d\u2018\u2019]""", text)
     if m:
-        password = m.group(1)
+        password = m.group(1).strip()
+
+    # 其次取关键词后面那段（不含空格）
+    if not password:
+        m = re.search(r"密码(?:是|为|:|：)?\s*([A-Za-z0-9!@#$%^&*._\-+]{4,32})", text)
+        if m:
+            password = m.group(1)
 
     # 没有「密码」字样时，看手机号后面是不是直接跟着密码
     if not password:
