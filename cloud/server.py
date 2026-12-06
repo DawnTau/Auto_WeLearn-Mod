@@ -591,10 +591,11 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
                 return username, None, None, f"没匹配到「{hint}」"
             picked = list(courses)
     else:
-        picked = list(courses)      # 留空 = 全部课程
+        # 没指定课本：默认只刷第一门；明确给了本数就取前 N 门
+        picked = list(courses[:max_courses]) if max_courses else list(courses[:1])
 
-    # 每个账号最多刷几本，超出的按账号自己的课程顺序截断
-    if max_courses and len(picked) > max_courses:
+    # 指定了课本时，本数只作为上限
+    if hint and max_courses and len(picked) > max_courses:
         picked = picked[:max_courses]
 
     plans: List[dict] = []
