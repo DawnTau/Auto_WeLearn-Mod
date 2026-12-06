@@ -450,6 +450,7 @@
       <button id="batch-btn" disabled>批量启动</button>
       <button id="batch-pause" class="ghost" disabled>批量暂停</button>
       <button id="batch-resume" class="ghost" disabled>批量恢复</button>
+      <button id="refresh-accounts" class="ghost" title="重新拉取账号列表和任务状态">刷新</button>
     </div>
     <table>
       <thead><tr><th style="width:34px"><input type="checkbox" id="acc-all" title="全选"></th><th>用户名</th><th>昵称</th><th class="date">添加</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
@@ -645,11 +646,13 @@
   // ---------------- 账号列表 ----------------
 
   async function refreshAccounts(retry = 0) {
+    // 返回是否成功，供刷新按钮判断
     try {
       const data = await api("/api/accounts", { timeout: 15000 });
       state.accounts = data.accounts || [];
       renderAccounts();
       $("stat").textContent = `账号 ${state.accounts.length} · 在线`;
+      return true;
     } catch (e) {
       $("stat").textContent = "连接失败";
       // 冷启动时手机网络可能还没就绪，自动重试几次，别让列表一直空着
@@ -657,10 +660,11 @@
         $("acc-body").innerHTML =
           `<tr><td colspan="6" class="muted">正在连接…（第 ${retry + 1} 次重试）</td></tr>`;
         setTimeout(() => refreshAccounts(retry + 1), 1000 * (retry + 1));
-        return;
+        return false;
       }
       $("acc-body").innerHTML =
         `<tr><td colspan="6" class="muted">${esc(e.message)}　下拉或重开页面再试</td></tr>`;
+      return false;
     }
   }
 
@@ -789,6 +793,17 @@
 
   $("batch-pause").addEventListener("click", () => doBatchPause("pause"));
   $("batch-resume").addEventListener("click", () => doBatchPause("resume"));
+
+  $("refresh-accounts").addEventListener("click", async () => {
+    const btn = $("refresh-accounts");
+    btn.disabled = true;
+    btn.textContent = "刷新中…";
+    const okRefresh = await refreshAccounts();
+    if (state.current) pollTask();          // 顺手刷一下当前任务状态
+    btn.textContent = "刷新";
+    btn.disabled = false;
+    toast(okRefresh ? `已刷新 · ${state.accounts.length} 个账号` : "刷新失败，稍后再试", 2200);
+  });
 
   $("batch-btn").addEventListener("click", () => {
     $("batch-count").textContent = `（${state.picked.size} 个账号）`;
