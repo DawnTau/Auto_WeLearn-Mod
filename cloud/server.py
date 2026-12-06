@@ -1035,6 +1035,7 @@ class ChatBody(BaseModel):
     history: Optional[List[dict]] = None
     image: Optional[str] = None      # data:image/xxx;base64,...  多模态识别用
     session_id: Optional[str] = None # 前端会话 id，用来记住这次聊到哪了
+    request_id: Optional[str] = None # 前端生成的请求 id，断线重试时用它去重
 
 
 # 每个会话记住「上次刷的号 / 课本 / 模式 / 参数」，用户省略时自动补全
@@ -1201,11 +1202,51 @@ def chat_forget(body: ForgetBody):
     return {"ok": True, "removed": len(removed), "left": len(CHAT_MEMORY)}
 
 
+CHAT_CACHE: Dict[str, tuple] = {}          # request_id -> (时间戳, 回复)
+CHAT_CACHE_LOCK = threading.Lock()
+CHAT_CACHE_TTL = 300                       # 5 分钟内重复请求直接返回上次结果
+
+
+def _cache_get(req_id: Optional[str]):
+    if not req_id:
+        return None
+    with CHAT_CACHE_LOCK:
+        item = CHAT_CACHE.get(req_id)
+        if not item:
+            return None
+        ts, payload = item
+        if time.time() - ts > CHAT_CACHE_TTL:
+            CHAT_CACHE.pop(req_id, None)
+            return None
+        return payload
+
+
+def _cache_put(req_id: Optional[str], payload) -> None:
+    if not req_id:
+        return
+    with CHAT_CACHE_LOCK:
+        CHAT_CACHE[req_id] = (time.time(), payload)
+        if len(CHAT_CACHE) > 200:
+            for k in list(CHAT_CACHE)[:100]:
+                CHAT_CACHE.pop(k, None)
+
+
 @app.post("/api/chat", dependencies=[Depends(check_auth)])
 def chat(body: ChatBody):
-    """兜底包一层：AI 链路上任何未预期异常都变成一句人话，不要甩 500 给用户。"""
+    """兜底包一层：AI 链路上任何未预期异常都变成一句人话，不要甩 500 给用户。
+
+    同一个 request_id 重复到达（手机断线重试）时，直接返回上次结果，
+    不会重复执行——否则「加账号」「起任务」这类动作会被做两遍。
+    """
+    req_id = (body.request_id or "").strip() or None
+    cached = _cache_get(req_id)
+    if cached is not None:
+        return cached
+
     try:
-        return _chat_impl(body)
+        result = _chat_impl(body)
+        _cache_put(req_id, result)
+        return result
     except HTTPException:
         raise
     except Exception as exc:

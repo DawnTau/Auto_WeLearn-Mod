@@ -1727,7 +1727,14 @@
     state.chatBusy = true;
     const thinking = addMsg("ai", img ? "看图识别中…" : "思考中…");
     try {
-      const payload = { message: text || "看看这张图里有哪些课本", history: chatHistory.slice(-8), session_id: state.sessionId };
+      // 这次发送的唯一 id：重试时不变，服务端据此去重，不会把动作做两遍
+      const reqId = "r" + Date.now() + Math.random().toString(36).slice(2, 8);
+      const payload = {
+        message: text || "看看这张图里有哪些课本",
+        history: chatHistory.slice(-8),
+        session_id: state.sessionId,
+        request_id: reqId,
+      };
       if (img) payload.image = img;
 
       // 手机切屏会把请求挂起，网络错误自动重试两次
