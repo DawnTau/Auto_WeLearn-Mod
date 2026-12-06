@@ -501,8 +501,146 @@ def task_state(username: str, offset: int = 0):
 
 
 # --------------------------------------------------------------------------- #
+# 批量启动
+# --------------------------------------------------------------------------- #
+
+def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
+                       duration: int, scope: str, fallback_all: bool) -> tuple:
+    """给一个账号准备好 plans（可能多门课）。返回 (用户名, [课程名], plans, 失败原因)。"""
+    task = _task(username)
+    if task.status in ("running", "stopping"):
+        return username, None, None, "已有任务在跑"
+
+    try:
+        client = get_client(username)
+    except HTTPException as exc:
+        return username, None, None, f"登录失败：{exc.detail}"
+
+    ok, courses, msg = runner.list_courses(client)
+    if not ok or not courses:
+        return username, None, None, f"拉课程失败：{msg}"
+
+    # 用这个账号自己的课程列表去匹配，所以不同账号可以命中不同的课
+    picked: List[dict] = []
+    if hint:
+        for h in assistant.split_hints(hint):
+            ranked = assistant.rank_courses(courses, h)
+            if ranked and ranked[0][1] >= 0.4:
+                c = ranked[0][0]
+                if all(str(c.get("cid")) != str(p.get("cid")) for p in picked):
+                    picked.append(c)
+        if not picked:
+            if not fallback_all:
+                return username, None, None, f"没匹配到「{hint}」"
+            picked = list(courses)
+    else:
+        picked = list(courses)      # 留空 = 全部课程
+
+    plans: List[dict] = []
+    names: List[str] = []
+    reasons: List[str] = []
+
+    for course in picked:
+        cid = str(course.get("cid"))
+        cname = course.get("name") or cid
+
+        ok, info, msg = client.get_course_info(cid)
+        if not ok:
+            reasons.append(f"{cname}:读课程信息失败")
+            continue
+
+        ok, data, msg = runner.list_units(client, cid)
+        if not ok:
+            reasons.append(f"{cname}:拉章节失败")
+            continue
+
+        chapters: List[dict] = []
+        for unit_key, leaves in (data.get("leaves_by_unit") or {}).items():
+            for ch in (leaves or []):
+                if ch.get("isvisible") != "false":
+                    ch["_unit"] = int(unit_key) if str(unit_key).isdigit() else unit_key
+                    chapters.append(ch)
+        if not chapters:
+            reasons.append(f"{cname}:没有可刷章节")
+            continue
+
+        plan = {"cid": cid, "uid": info["uid"], "classid": info["classid"],
+                "name": cname, "chapters": chapters, "units": None}
+        if mode == "time":
+            if scope == "per_unit":
+                plan["per_unit_minutes"] = duration
+            else:
+                plan["total_minutes"] = duration
+        plans.append(plan)
+        names.append(cname)
+
+    if not plans:
+        return username, None, None, "；".join(reasons) or "没有可用课程"
+
+    return username, names, plans, None
+
+class BatchRunBody(BaseModel):
+    usernames: List[str]
+    # 课本名，可写多个（用 、和 逗号分隔）。每个账号拿自己的课程列表去匹配，
+    # 所以不同账号可以命中不同的课。留空 = 刷每个账号的全部课程。
+    course_hint: str = ""
+    # 单独指定：{"13800138000": "视听说3"}，优先级高于 course_hint
+    per_account: Dict[str, str] = {}
+    fallback_all: bool = True      # 匹配不到时，退回刷该账号全部课程
+    mode: str = "time"             # time / homework
+    accuracy: int = 100
+    duration_minutes: int = 1200
+    duration_scope: str = "total"  # total / per_course / per_unit
+    concurrency: int = 1
+
+@app.post("/api/batch/run", dependencies=[Depends(check_auth)])
+def batch_run(body: BatchRunBody):
+    names = [u.strip() for u in body.usernames if u and u.strip()]
+    if not names:
+        raise HTTPException(status_code=400, detail="没有选中账号")
+    mode = "homework" if body.mode == "homework" else "time"
+    scope = body.duration_scope if body.duration_scope in ("total", "per_course", "per_unit") else "total"
+
+    started, skipped = [], []
+
+    # 登录+拉课程+拉章节比较慢，4 路并发准备；起任务本身是独立的
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(_batch_prepare_one, u,
+                        (body.per_account.get(u) or body.course_hint).strip(), mode,
+                        body.accuracy, body.duration_minutes, scope, body.fallback_all)
+            for u in names
+        ]
+        for fut in futures:
+            try:
+                username, cnames, plans, reason = fut.result()
+            except Exception as exc:
+                skipped.append({"username": "?", "reason": f"准备失败：{exc}"})
+                continue
+
+            if reason:
+                skipped.append({"username": username, "reason": reason})
+                continue
+
+            try:
+                client = get_client(username)
+                _launch_task(
+                    username, client, mode, plans,
+                    accuracy=body.accuracy,
+                    total_minutes=body.duration_minutes,
+                    concurrency=body.concurrency,
+                )
+                started.append({"username": username, "courses": cnames})
+            except Exception as exc:
+                skipped.append({"username": username, "reason": f"启动失败：{exc}"})
+
+    return {"started": started, "skipped": skipped,
+            "started_count": len(started), "skipped_count": len(skipped)}
+
+# --------------------------------------------------------------------------- #
 # AI 助手：一句话加账号 + 选课本 + 起任务
 # --------------------------------------------------------------------------- #
+
 
 class ChatBody(BaseModel):
     message: str
