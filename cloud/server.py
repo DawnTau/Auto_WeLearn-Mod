@@ -1186,7 +1186,6 @@ def _chat_impl(body: ChatBody):
     # ---- 加账号 ----
     notes: List[str] = []
     if plan["password"]:
-        _remember(mem, username=username)
         pw = plan["password"]
         acc = STORE.get(username)
 
@@ -1214,6 +1213,8 @@ def _chat_impl(body: ChatBody):
                     )
             else:
                 SESSIONS[username] = client
+                mem.pop("login_failed", None)      # 能登上了，清掉失败标记
+                _remember(mem, username=username)
                 if acc:
                     STORE.update(username, password=pw)
                     notes.append(f"账号 {username} 的密码已更新")
@@ -1237,16 +1238,30 @@ def _chat_impl(body: ChatBody):
     if not STORE.get(username):
         return _chat_reply(_no_such_account(username), plan, engine)
 
+    # 这个号本轮已经确认密码登不上：别再撞一次登录，直接给解法
+    bad = mem.get("login_failed") or {}
+    if bad.get("username") == username:
+        return _chat_reply(
+            f"{username} 在库里的密码登不上（{bad.get('msg') or '帐号或密码错误'}），这次没再重试。\n"
+            "两种解法：\n"
+            f"· 发「加账号 {username} 密码 新密码」——能登上就直接换掉\n"
+            "· 或者去账号列表点「删除」再重新添加",
+            plan, engine,
+        )
+
     try:
         client = get_client(username)
     except HTTPException as exc:
         detail = exc.detail
         if "不存在" in detail:
             return _chat_reply(_no_such_account(username), plan, engine)
+        mem["login_failed"] = {"username": username, "msg": detail}
+        _save_memory()
         return _chat_reply(
             f"{username} 登录失败：{detail}\n"
-            "可能是密码改过了，或者这个号被平台限制。"
-            "先点「测登录」确认一下；密码变了就删掉重新添加。",
+            "这个号在库里，但存的密码平台不认（可能是改过密码，或者当初就没加对）。\n"
+            f"发「加账号 {username} 密码 正确的密码」我就直接更新；"
+            "或者去账号列表点「删除」重新添加。",
             plan, engine,
         )
 
