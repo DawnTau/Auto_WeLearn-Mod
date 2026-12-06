@@ -54,7 +54,7 @@ def reset(with_account=True):
         server.STORE.add("13800138000", "pw", verified=True)
         server.STORE.add("13800138001", "pw", verified=True)
     server.runner.login = lambda u, p: (True, "ok", FakeClient(u))
-    server.get_client = lambda u, f=False: FakeClient(u)
+    server.get_client = lambda u, force_login=False: FakeClient(u)
 
 
 def say(msg, sid="audit"):
@@ -92,6 +92,11 @@ CASES = [
     ("打招呼", "你好", "unknown", "", True),
     ("删除账号", "删除 13800138000", "delete", "手动", True),
     ("非法号码", "加账号 12345 密码 x", "unknown", "", True),
+    ("停止所有", "停止所有账号", "stop", "", True),
+    ("测登录", "测登录 13800138000", "login_test", "登录", True),
+    ("查课程", "看看 13800138000 有哪些课", "courses", "门课", True),
+    ("改昵称", "改昵称 13800138000 叫小明", "nickname", "昵称", True),
+    ("寒暄", "好", "chat", "", True),
     ("零时长", "给 13800138000 刷时长 0 分钟", "run", "", True),
     ("正确率+时长", "给 13800138000 刷综合教程1，作业 95 分，时长 800 分钟", "run", "再刷时长", True),
     ("只刷第N单元", "给 13800138000 刷综合教程1，只刷第 2 单元，作业 90 分", "run", "第 2 单元", True),
@@ -104,6 +109,7 @@ CASES = [
 
 # 需要上下文的两条
 CTX_CASES = [
+    ("指代这本书", "刷这本书", "run", "任务已启动"),
     ("省略重刷", "再刷一次", "run", "任务已启动"),
     ("改时长", "改成 800 分钟", "run", "800"),
     ("按单元", "每个单元刷 30 分钟", "run", "每单元"),
@@ -124,7 +130,7 @@ def main():
             problems.append(f"{name}: 崩溃")
             continue
         bad = []
-        if want_action and r["action"] != want_action:
+        if want_action and (r.get("action") or "?") != want_action:
             bad.append(f"action={r['action']} 期望 {want_action}")
         if want_kw and want_kw not in r["reply"]:
             bad.append(f"回复缺「{want_kw}」")
@@ -147,7 +153,7 @@ def main():
             problems.append(f"{name}: 崩溃")
             continue
         bad = []
-        if want_action and r["action"] != want_action:
+        if want_action and (r.get("action") or "?") != want_action:
             bad.append(f"action={r['action']}")
         if want_kw and want_kw not in r["reply"]:
             bad.append(f"缺「{want_kw}」")

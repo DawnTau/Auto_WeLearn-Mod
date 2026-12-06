@@ -243,6 +243,11 @@ def _extract_courses(text: str, username: Optional[str], password: Optional[str]
         # 「考核」「到第」这类是筛选词，不是课本名
         if all(ch in "考核到第单元只仅光刷挂和及与" for ch in seg):
             continue
+        # 问句 / 口头语 / 纯数字单位，都不是课本名
+        if re.search(r"来着|告诉我|几点|几个|什么|哪些|多少|了吗|吗$|呢$|吧$", seg):
+            continue
+        if re.fullmatch(r"[到至]?\d+分?", seg):
+            continue
         out.append(seg)
     return out
 
@@ -481,6 +486,12 @@ def parse_fallback(message: str) -> dict:
         action = "resume"
     elif re.search(r"进度|状态|跑完|完成了?没|哪些在跑|在跑|失败|怎么样了|跑到哪", text):
         action = "status"
+    elif username and re.search(r"改昵称|昵称改|改名|换个昵称", text):
+        action = "nickname"
+    elif username and re.search(r"测登录|测试登录|试登录|能不能登录|登录一下|登得上", text):
+        action = "login_test"
+    elif username and re.search(r"有哪些课|什么课|哪些课程|课程列表|有什么课程|课程有哪些", text):
+        action = "courses"
     elif username and password:
         action = "add_and_run" if (mode or course_hints) else "add_only"
     elif username:
@@ -488,13 +499,22 @@ def parse_fallback(message: str) -> dict:
     else:
         action = "unknown"
 
+    # 寒暄、确认、纯回应：单独回一句，别甩帮助文本
+    if action == "unknown" and text.strip() and re.fullmatch(
+            r"[\s好嗯哦噢okOKok的收到明白知道了解谢谢谢了行可以继续然后呢？?！!。.]*", text or ""):
+        action = "chat"
+
+    # 这两个动作不需要课本名，清掉误提取的片段
+    if action in ("login_test", "courses", "nickname"):
+        course_hints = []
+
     # 删除账号优先级最高，否则「删除 138xxx」会被当成课本名
     if re.search(r"删除|删掉|移除|去掉", text) and username:
         action = "delete"
         course_hints = []
 
     # 所有账号 + 说了课本 = 一次批量 run
-    if all_accounts and action == "unknown" and course_hints:
+    if all_accounts and action == "unknown" and (course_hints or mode):
         action = "run"
 
     return _normalize({
@@ -526,7 +546,7 @@ def _normalize(plan: dict) -> dict:
             return None
 
     action = str(plan.get("action") or "unknown").strip()
-    if action not in ("add_and_run", "add_only", "run", "stop", "pause", "resume", "delete", "list", "status", "unknown"):
+    if action not in ("add_and_run", "add_only", "run", "stop", "pause", "resume", "delete", "list", "status", "login_test", "courses", "nickname", "chat", "unknown"):
         action = "unknown"
 
     mode = plan.get("mode")

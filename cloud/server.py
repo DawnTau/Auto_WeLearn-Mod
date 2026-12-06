@@ -1132,7 +1132,9 @@ def _merge_with_memory(plan: dict, mem: dict, message: str = "") -> dict:
             plan["duration_minutes"] is not None
             or plan["mode"] is not None
             or plan["accuracy"] is not None
-            or bool(re.search(r"再刷|再来|继续|重刷|一样|同样|按上次|照旧", message or ""))
+            or bool(re.search(
+                r"再刷|再来|继续|重刷|一样|同样|按上次|照旧"
+                r"|刷这|刷那|这本|那本|这个|那个|挂这|挂那|跑这|跑那", message or ""))
         )
         if continuing:
             plan["action"] = "run"
@@ -1316,6 +1318,15 @@ def _chat_impl(body: ChatBody):
 
     # ---- 停止 ----
     if action == "stop":
+        if plan.get("all_accounts") or not username:
+            names = [u for u, t in TASKS.items() if _busy(t)]
+            if not names:
+                return _chat_reply("现在没有在跑的任务。", plan, engine)
+            for u in names:
+                TASKS[u].stop_token.stop()
+                TASKS[u].status = "stopping"
+            return _chat_reply(f"已停止 {len(names)} 个任务：{'、'.join(names[:8])}"
+                               + ("…" if len(names) > 8 else ""), plan, engine)
         if not username:
             return _chat_reply("要停哪个账号？把手机号告诉我。", plan, engine)
         task = TASKS.get(username)
@@ -1354,6 +1365,50 @@ def _chat_impl(body: ChatBody):
         _remember(mem, mode=mode,
                   courses=[n for s in r["started"] for n in s["courses"]][:5])
         return _chat_reply("\n".join(lines), plan, engine, started=True)
+
+    # ---- 闲聊 ----
+    if action == "chat":
+        return _chat_reply(
+            "在的。要刷哪个号、哪本书直接说；也可以说「现在哪些在跑」「全部暂停」。",
+            plan, engine,
+        )
+
+    # ---- 改昵称 ----
+    if action == "nickname":
+        return _chat_reply(
+            "昵称现在只能在添加账号时填。要改的话：在列表里点「删除」，再用同样的手机号重新添加，"
+            "这次把昵称填上——重新添加不会丢课程进度，密码也会一起更新。",
+            plan, engine,
+        )
+
+    # ---- 测登录 ----
+    if action == "login_test":
+        if not username:
+            return _chat_reply("要测哪个号？把手机号发我。", plan, engine)
+        if not STORE.get(username):
+            return _chat_reply(_no_such_account(username), plan, engine)
+        try:
+            get_client(username, force_login=True)
+            return _chat_reply(f"{username} 登录成功，密码没问题。", plan, engine)
+        except HTTPException as exc:
+            return _chat_reply(f"{username} 登录失败：{exc.detail}\n"
+                               "去账号列表点「删除」，再重新添加一次把密码换掉。", plan, engine)
+
+    # ---- 查这个号有哪些课 ----
+    if action == "courses":
+        if not username:
+            return _chat_reply("要查哪个号？把手机号发我。", plan, engine)
+        if not STORE.get(username):
+            return _chat_reply(_no_such_account(username), plan, engine)
+        try:
+            client = get_client(username)
+        except HTTPException as exc:
+            return _chat_reply(f"{username} 登录失败：{exc.detail}", plan, engine)
+        ok2, courses, msg = runner.list_courses(client)
+        if not ok2 or not courses:
+            return _chat_reply(f"{username} 拉课程失败：{msg}", plan, engine)
+        listing = "\n".join("· " + (c.get("name") or str(c.get("cid"))) for c in courses[:20])
+        return _chat_reply(f"{username} 有 {len(courses)} 门课：\n{listing}", plan, engine)
 
     if action == "unknown" or not username:
         # 图里认出了课本但没给账号：先把识别结果报给用户，再要账号
