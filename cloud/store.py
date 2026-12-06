@@ -86,6 +86,9 @@ class AccountStore:
                     "created_at": a.get("created_at", ""),
                     # 添加时是否验证过登录
                     "verified_at": a.get("verified_at", ""),
+                    # 上一次跑任务刷的课本（名字，多本用、连起来）
+                    "last_course": a.get("last_course", ""),
+                    "last_course_at": a.get("last_course_at", ""),
                 }
                 for a in self._accounts
             ]
@@ -119,6 +122,21 @@ class AccountStore:
             )
             self._save()
         return True
+
+    def set_last_course(self, username: str, text: str) -> bool:
+        """记下这个号上一次刷的是哪本书（任务启动时调用）。"""
+        text = (text or "").strip()
+        if not text:
+            return False
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._lock:
+            for a in self._accounts:
+                if a["username"] == username:
+                    a["last_course"] = text
+                    a["last_course_at"] = now
+                    self._save()
+                    return True
+        return False
 
     def update(self, username: str, password: Optional[str] = None, nickname: Optional[str] = None) -> bool:
         with self._lock:

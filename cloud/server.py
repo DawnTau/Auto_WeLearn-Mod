@@ -576,6 +576,13 @@ def _launch_task(
     task.error = ""
     task.stop_token = runner.StopToken()
     task.pause_token = runner.PauseToken()
+
+    # 记下这次刷的是哪本书，账号列表里能直接看到
+    try:
+        names = [p.get("name") or str(p.get("cid")) for p in plans]
+        STORE.set_last_course(username, "、".join(names))
+    except Exception:
+        pass
     with task.lock:
         task.logs.clear()
 

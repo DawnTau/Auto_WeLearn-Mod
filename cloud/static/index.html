@@ -214,6 +214,10 @@
   }
   .tag::before{content:"";width:5px;height:5px;border-radius:99px;background:currentColor;opacity:.75}
   .tag.running{background:var(--run-bg);color:var(--run)}
+  .last-course{
+    margin-top:2px;font-size:11.5px;color:var(--mut);
+    max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
   .tag.paused{background:var(--warn-bg);color:var(--warn)}
   .tag.done{background:var(--ok-bg);color:var(--ok)}
   .tag.error{background:var(--err-bg);color:var(--err)}
@@ -702,7 +706,9 @@
         const active = state.current === a.username ? "active" : "";
         return `<tr class="day-row ${active}" data-day="${esc(day)}"${open ? "" : " hidden"}>
           <td><input type="checkbox" class="acc-cb" value="${esc(a.username)}"${state.picked.has(a.username) ? " checked" : ""}></td>
-          <td><b>${esc(a.username)}</b></td>
+          <td><b>${esc(a.username)}</b>${a.last_course
+            ? `<div class="last-course" title="上次刷的课本${a.last_course_at ? "（" + esc(fmtFull(a.last_course_at)) + "）" : ""}">${esc(a.last_course)}</div>`
+            : ""}</td>
           <td class="muted">${esc(a.nickname || "-")}</td>
           <td class="muted date" title="${esc(fmtFull(a.created_at))}">${esc(fmtDate(a.created_at))}</td>
           <td><span class="tag ${esc(st)}">${esc(label)}</span></td>
