@@ -313,8 +313,31 @@ def add_account(body: AddAccount):
     password = (body.password or "").strip()
     if not username or not password:
         raise HTTPException(status_code=400, detail="用户名和密码不能为空")
-    if STORE.get(username):
-        raise HTTPException(status_code=400, detail="账号已存在")
+    def _when(iso: str) -> str:
+        try:
+            return f"{iso[5:7]}-{iso[8:10]} {iso[11:16]}"
+        except Exception:
+            return "未知时间"
+
+    existing = STORE.get(username)
+    if existing:
+        when = _when(existing.get("created_at", ""))
+        # 已经在库里：这次给的密码能登录就顺手更新，登不上就说清它在哪天加的
+        if body.verify:
+            ok, msg, client = runner.login(username, password)
+            if ok:
+                STORE.update(username, password=password)
+                SESSIONS[username] = client
+                return {"ok": True, "verified": True, "updated": True,
+                        "note": f"账号已在库里（{when} 添加），密码已更新"}
+            raise HTTPException(
+                status_code=400,
+                detail=f"账号 {username} 已在列表里（{when} 添加），这次给的密码登录失败：{msg}",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"账号 {username} 已在列表里（{when} 添加），不用重复添加",
+        )
 
     if body.verify:
         ok, msg, client = runner.login(username, password)
@@ -344,7 +367,10 @@ def import_accounts(body: ImportBody):
 
     def verify_one(item):
         u, p, n = item
-        if u in seen or STORE.get(u):
+        if u in seen:
+            return (u, "已存在（本批次里重复）", None)
+        old = STORE.get(u)
+        if old:
             return (u, "已存在", None)
         ok, msg, client = runner.login(u, p)
         if not ok:

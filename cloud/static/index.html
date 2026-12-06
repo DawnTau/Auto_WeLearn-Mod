@@ -867,16 +867,17 @@
     btn.textContent = "校验登录…";
     try {
       // 后端会先登录校验，登录不上就不入库
-      await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
+      const r = await api("/api/accounts", { method: "POST", body: JSON.stringify({ username, password, nickname }) });
       $("f-user").value = ""; $("f-pass").value = ""; $("f-nick").value = "";
       // 加完一轮把密码框恢复成掩码状态
       $("f-pass").classList.remove("shown");
       const eye = $("f-pass-eye");
       if (eye) eye.textContent = "显示";
-      toast("已添加（登录验证通过）", 3000);
+      toast(r.updated ? (r.note || "密码已更新") : "已添加（登录验证通过）", 4000);
       refreshAccounts();
     } catch (e) {
-      toast(e.message, 5000);
+      // 已存在的提示里带添加时间，给足阅读时间
+      toast(e.message, 6000);
     } finally {
       btn.disabled = false;
       btn.textContent = oldText;
