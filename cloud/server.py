@@ -644,6 +644,15 @@ def _launch_task(
         agg = {"way1_succeed": 0, "way1_failed": 0, "way2_succeed": 0, "way2_failed": 0}
         try:
             total = len(plans)
+
+            # 开头就把关键参数打出来，事后能对账「我说的」和「实际跑的」
+            acc_desc = ("随机 %s~%s" % tuple(accuracy)) if isinstance(accuracy, (list, tuple)) else str(accuracy)
+            param = f"模式={mode}"
+            if mode in ("homework", "both"):
+                param += f" 正确率={acc_desc}%"
+            if mode in ("time", "both"):
+                param += f" 时长={total_minutes}分钟/本"
+            task.log("info", f"[启动] {param} 共 {total} 门课")
             parallel = parallel_courses and total > 1
 
             if parallel:
