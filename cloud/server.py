@@ -561,7 +561,8 @@ def task_state(username: str, offset: int = 0):
 # --------------------------------------------------------------------------- #
 
 def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
-                       duration: int, scope: str, fallback_all: bool) -> tuple:
+                       duration: int, scope: str, fallback_all: bool,
+                       max_courses: int = 0) -> tuple:
     """给一个账号准备好 plans（可能多门课）。返回 (用户名, [课程名], plans, 失败原因)。"""
     task = _task(username)
     if task.status in ("running", "stopping", "paused"):
@@ -591,6 +592,10 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
             picked = list(courses)
     else:
         picked = list(courses)      # 留空 = 全部课程
+
+    # 每个账号最多刷几本，超出的按账号自己的课程顺序截断
+    if max_courses and len(picked) > max_courses:
+        picked = picked[:max_courses]
 
     plans: List[dict] = []
     names: List[str] = []
@@ -643,6 +648,7 @@ class BatchRunBody(BaseModel):
     # 单独指定：{"13800138000": "视听说3"}，优先级高于 course_hint
     per_account: Dict[str, str] = {}
     fallback_all: bool = False     # 匹配不到时是否退回刷该账号全部课程
+    max_courses: int = 0           # 每个账号最多刷几本，0 = 不限制
     mode: str = "time"             # time / homework
     accuracy: int = 100
     duration_minutes: int = 1200
@@ -729,7 +735,8 @@ def batch_run(body: BatchRunBody):
         futures = [
             pool.submit(_batch_prepare_one, u,
                         (body.per_account.get(u) or body.course_hint).strip(), mode,
-                        body.accuracy, body.duration_minutes, scope, body.fallback_all)
+                        body.accuracy, body.duration_minutes, scope, body.fallback_all,
+                        body.max_courses)
             for u in names
         ]
         for fut in futures:

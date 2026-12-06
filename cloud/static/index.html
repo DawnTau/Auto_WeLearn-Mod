@@ -415,6 +415,11 @@
           </select>
         </label>
       </div>
+      <div class="row">
+        <label style="flex:1">每个账号最多刷几本（0 = 全部）
+          <input id="b-max" type="number" value="0" min="0" max="20">
+        </label>
+      </div>
       <div class="row" style="margin-top:12px">
         <button id="b-go">开始</button>
         <button id="b-cancel" class="ghost">取消</button>
@@ -770,6 +775,7 @@
           usernames: [...state.picked],
           course_hint: $("b-course").value.trim(),
           fallback_all: false,
+          max_courses: Number($("b-max").value) || 0,
           mode: $("b-mode").value,
           accuracy: Number($("b-acc").value) || 100,
           duration_minutes: Number($("b-dur").value) || 1200,
