@@ -376,8 +376,8 @@
     <h2>添加账号</h2>
     <form id="add-form" class="row">
       <input id="f-user" placeholder="手机号（添加时自动校验登录）" autocomplete="username" required style="flex:2;min-width:150px">
-      <label class="force-opt" title="勾选后，号码已在列表里时直接覆盖密码，不再校验">
-        <input type="checkbox" id="f-force"><span>已存在则覆盖</span>
+      <label class="force-opt" title="勾选后不校验密码，直接存下来（号码已存在时本来就会删掉重加）">
+        <input type="checkbox" id="f-force"><span>跳过登录校验</span>
       </label>
       <span class="pass-wrap">
         <input id="f-pass" type="text" placeholder="密码" autocomplete="off"
@@ -892,7 +892,7 @@
       $("f-pass").classList.remove("shown");
       const eye = $("f-pass-eye");
       if (eye) eye.textContent = "显示";
-      toast(r.updated ? (r.note || "密码已更新") : "已添加（登录验证通过）", 4000);
+      toast(r.updated ? (r.note || "已重新添加") : "已添加（登录验证通过）", 4500);
       refreshAccounts();
     } catch (e) {
       // 已存在的提示里带添加时间，给足阅读时间

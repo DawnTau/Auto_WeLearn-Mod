@@ -314,53 +314,53 @@ def add_account(body: AddAccount):
     password = (body.password or "").strip()
     if not username or not password:
         raise HTTPException(status_code=400, detail="用户名和密码不能为空")
-    def _when(iso: str) -> str:
-        try:
-            return f"{iso[5:7]}-{iso[8:10]} {iso[11:16]}"
-        except Exception:
-            return "未知时间"
-
     existing = STORE.get(username)
+
+    # 已存在：直接删掉重加（用户要的语义），但正在跑任务的号不让动
     if existing:
-        when = _when(existing.get("created_at", ""))
-        nick = body.nickname or None      # 没填昵称就保留原来的
+        task = TASKS.get(username)
+        if task and task.status in ("running", "stopping", "paused"):
+            raise HTTPException(status_code=400,
+                                detail=f"{username} 正在跑任务，先停止再重新添加")
 
-        # 强制覆盖：不看密码，直接替换
-        if body.force:
-            STORE.update(username, password=password, nickname=nick)
-            SESSIONS.pop(username, None)
-            return {"ok": True, "verified": False, "updated": True,
-                    "note": f"账号已重新添加（原记录 {when}），密码已覆盖"}
+        verified = False
+        login_msg = ""
+        client = None
+        if body.verify and not body.force:
+            try:
+                ok, login_msg, client = runner.login(username, password)
+                verified = ok
+            except Exception as exc:
+                login_msg = f"{type(exc).__name__}: {exc}"
 
-        # 默认：先验证新密码，能登录才覆盖，避免把好记录换成坏密码
-        if body.verify:
-            ok, msg, client = runner.login(username, password)
-            if ok:
-                STORE.update(username, password=password, nickname=nick)
-                SESSIONS[username] = client
-                return {"ok": True, "verified": True, "updated": True,
-                        "note": f"账号已重新添加（原记录 {when}），密码已更新"}
-            raise HTTPException(
-                status_code=400,
-                detail=(f"账号 {username} 已在列表里（{when} 添加），"
-                        f"新密码登录失败：{msg}。确实要覆盖就勾选「已存在则覆盖」再试"),
-            )
-
-        STORE.update(username, password=password, nickname=nick)
+        STORE.remove(username)
         SESSIONS.pop(username, None)
-        return {"ok": True, "verified": False, "updated": True,
-                "note": f"账号已重新添加（原记录 {when}）"}
+        if not STORE.add(username, password, body.nickname, verified=verified):
+            raise HTTPException(status_code=400, detail="添加失败：用户名或密码为空")
+        if verified and client is not None:
+            SESSIONS[username] = client
 
-    if body.verify:
-        ok, msg, client = runner.login(username, password)
+        note = "已删除原有记录并重新添加"
+        if not verified and body.verify and not body.force:
+            note += f"；但这个密码登录失败：{login_msg}"
+        return {"ok": True, "verified": verified, "updated": True, "note": note}
+
+    # 新号：先验证登录，登不上就不入库（避免把打错的密码存进来）
+    client = None
+    if body.verify and not body.force:
+        try:
+            ok, msg, client = runner.login(username, password)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"登录时网络异常：{exc}")
         if not ok:
             raise HTTPException(status_code=400, detail=f"登录失败，未添加：{msg}")
-        SESSIONS[username] = client        # 复用这次登录的会话，省一次登录
+        SESSIONS[username] = client
 
-    if not STORE.add(username, password, body.nickname, verified=body.verify):
-        raise HTTPException(status_code=400, detail="账号已存在或参数为空")
+    if not STORE.add(username, password, body.nickname, verified=bool(body.verify and not body.force)):
+        raise HTTPException(status_code=400, detail="添加失败：用户名或密码为空")
 
-    return {"ok": True, "verified": body.verify}
+    return {"ok": True, "verified": body.verify, "updated": False}
+
 
 
 @app.post("/api/accounts/import", dependencies=[Depends(check_auth)])
