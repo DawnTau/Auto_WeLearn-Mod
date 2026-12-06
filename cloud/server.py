@@ -253,7 +253,6 @@ class RunBody(BaseModel):
     chapters: Optional[List[dict]] = None
     units: Optional[List[int]] = None
     accuracy: int = 100
-    accuracy_range: Optional[List[int]] = None
     total_minutes: int = 1200
     random_range: int = 0
     concurrency: int = 1
@@ -733,7 +732,7 @@ def run_task(username: str, body: RunBody):
         raise HTTPException(status_code=409, detail="该账号已有任务在运行")
 
     client = get_client(username)
-    accuracy = body.accuracy_range if body.accuracy_range else body.accuracy
+    accuracy = body.accuracy
 
     # 新格式：一次带多门课；老格式（单 cid）继续兼容
     if body.courses:
