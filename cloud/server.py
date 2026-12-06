@@ -127,6 +127,65 @@ def check_auth(request: Request, token: str = Query(default="")) -> None:
 # 会话
 # --------------------------------------------------------------------------- #
 
+def _edit_distance(a: str, b: str) -> int:
+    """Levenshtein 距离，用来猜「是不是少打/多打了一位」。"""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _closest_account(name: str, max_dist: int = 2) -> Optional[str]:
+    """在库里找最像的账号。
+
+    只有「唯一最近」且相差不超过 max_dist 位时才返回，
+    否则两个号一样像的时候会纠错到错的那个。
+    """
+    if not name:
+        return None
+    scored = [(_edit_distance(name, a["username"]), a["username"]) for a in STORE.public_list()]
+    if not scored:
+        return None
+    scored.sort()
+    best_d, best = scored[0]
+    if best_d == 0:
+        return best
+    if best_d > max_dist:
+        return None
+    if len(scored) > 1 and scored[1][0] == best_d:
+        return None          # 并列最近，别猜
+    return best
+
+
+def _near_accounts(name: str, limit: int = 3, max_dist: int = 3) -> List[str]:
+    """列出最像的几个账号，只用于提示，不用于自动纠正。"""
+    if not name:
+        return []
+    scored = sorted((_edit_distance(name, a["username"]), a["username"])
+                    for a in STORE.public_list())
+    return [u for d, u in scored if 0 < d <= max_dist][:limit]
+
+
+def _no_such_account(username: str) -> str:
+    """账号不在库里时，给一句能照着做的话。"""
+    near = _near_accounts(username)
+    lines = [f"库里没有 {username} 这个号。"]
+    if near:
+        lines.append("最接近的：" + "、".join(near) + "，是不是打错了？")
+    lines.append(f"要加它：加账号 {username} 密码 你的密码")
+    lines.append("要看看都有哪些号：有哪些账号")
+    return "\n".join(lines)
+
+
 def get_client(username: str, force_login: bool = False) -> WeLearnClient:
     if not force_login:
         cached = SESSIONS.get(username)
@@ -568,6 +627,9 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
     if task.status in ("running", "stopping", "paused"):
         return username, None, None, "已有任务在跑"
 
+    if not STORE.get(username):
+        return username, None, None, f"库里没有这个号（{username}）"
+
     try:
         client = get_client(username)
     except HTTPException as exc:
@@ -929,6 +991,14 @@ def chat(body: ChatBody):
     action = plan["action"]
     username = plan["username"]
 
+    # 手机号少打/多打一位时，自动纠正到库里最像的号（要新增账号时不动）
+    if username and not STORE.get(username) and not plan.get("password"):
+        near = _closest_account(username)
+        if near:
+            plan["_corrected"] = f"{username} → {near}"
+            username = near
+            plan["username"] = near
+
     # ---- 查账号 ----
     if action == "list":
         accs = STORE.public_list()
@@ -1057,10 +1127,22 @@ def chat(body: ChatBody):
     if task.status in ("running", "stopping", "paused"):
         return _chat_reply(f"{username} 已经有任务在跑，先停掉再开。", plan, engine)
 
+    # 先确认这个号在库里，别拿一个不存在的号去登录
+    if not STORE.get(username):
+        return _chat_reply(_no_such_account(username), plan, engine)
+
     try:
         client = get_client(username)
     except HTTPException as exc:
-        return _chat_reply(f"{username} 登录失败：{exc.detail}", plan, engine)
+        detail = exc.detail
+        if "不存在" in detail:
+            return _chat_reply(_no_such_account(username), plan, engine)
+        return _chat_reply(
+            f"{username} 登录失败：{detail}\n"
+            "可能是密码改过了，或者这个号被平台限制。"
+            "先点「测登录」确认一下；密码变了就删掉重新添加。",
+            plan, engine,
+        )
 
     ok, courses, msg = runner.list_courses(client)
     if not ok or not courses:
@@ -1188,6 +1270,9 @@ def chat(body: ChatBody):
 
     if unmatched:
         notes.append("未匹配：" + "、".join(unmatched))
+
+    if plan.get("_corrected"):
+        notes.append(f"（你说的号库里没有，按 {plan['_corrected'].split(' → ')[1]} 处理了）")
 
     # 记住这次刷的号、课本、模式、参数，下一轮省略时自动补全
     _remember(
