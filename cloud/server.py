@@ -102,6 +102,23 @@ class Task:
         }
 
 
+BUSY_STATES = ("running", "stopping", "paused")
+
+
+def _busy(task: Optional["Task"]) -> bool:
+    """任务是不是真在跑。线程已死但状态没更新时顺手修掉，避免状态卡死。"""
+    if task is None or task.status not in BUSY_STATES:
+        return False
+    th = task.thread
+    if th is not None and not th.is_alive():
+        task.status = "error" if task.error else "done"
+        if not task.finished_at:
+            task.finished_at = time.time()
+        task.log("warn", "任务线程已结束但状态未更新，已自动标记为结束")
+        return False
+    return True
+
+
 def _task(username: str) -> Task:
     task = TASKS.get(username)
     if task is None:
@@ -319,7 +336,7 @@ def add_account(body: AddAccount):
     # 已存在：直接删掉重加（用户要的语义），但正在跑任务的号不让动
     if existing:
         task = TASKS.get(username)
-        if task and task.status in ("running", "stopping", "paused"):
+        if _busy(task):
             raise HTTPException(status_code=400,
                                 detail=f"{username} 正在跑任务，先停止再重新添加")
 
@@ -335,6 +352,7 @@ def add_account(body: AddAccount):
 
         STORE.remove(username)
         SESSIONS.pop(username, None)
+        TASKS.pop(username, None)      # 旧任务对象一起清掉，别留残状态
         if not STORE.add(username, password, body.nickname, verified=verified):
             raise HTTPException(status_code=400, detail="添加失败：用户名或密码为空")
         if verified and client is not None:
@@ -699,7 +717,7 @@ def _launch_task(
 @app.post("/api/accounts/{username}/run", dependencies=[Depends(check_auth)])
 def run_task(username: str, body: RunBody):
     task = _task(username)
-    if task.status in ("running", "stopping", "paused"):
+    if _busy(task):
         raise HTTPException(status_code=409, detail="该账号已有任务在运行")
 
     client = get_client(username)
@@ -779,7 +797,7 @@ def _batch_prepare_one(username: str, hint: str, mode: str, accuracy: int,
                        assess_only: bool = False) -> tuple:
     """给一个账号准备好 plans（可能多门课）。返回 (用户名, [课程名], plans, 失败原因)。"""
     task = _task(username)
-    if task.status in ("running", "stopping", "paused"):
+    if _busy(task):
         return username, None, None, "已有任务在跑"
 
     if not STORE.get(username):
@@ -1385,8 +1403,16 @@ def _chat_impl(body: ChatBody):
 
     # ---- 起任务 ----
     task = _task(username)
-    if task.status in ("running", "stopping", "paused"):
-        return _chat_reply(f"{username} 已经有任务在跑，先停掉再开。", plan, engine)
+    if _busy(task):
+        started = ""
+        if task.started_at:
+            started = time.strftime("%m-%d %H:%M", time.localtime(task.started_at))
+        return _chat_reply(
+            f"{username} 已经有任务在跑（{task.status}"
+            + (f"，{started} 开始" if started else "") + "）。\n"
+            "如果页面上看不到它在跑，说明状态卡住了：点一下「停止」清掉再开。",
+            plan, engine,
+        )
 
     # 先确认这个号在库里，别拿一个不存在的号去登录
     if not STORE.get(username):
