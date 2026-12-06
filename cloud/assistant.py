@@ -33,7 +33,7 @@ SYSTEM_PROMPT = """你是 WeLearn 自动学习工具的操作助手。把用户�
 
 字段：
   action            "add_and_run" 加账号并开始任务 | "add_only" 只加账号 | "run" 对已有账号开始任务
-                    | "stop" 停止 | "list" 查账号 | "unknown" 听不懂
+                    | "stop" 停止 | "list" 查账号 | "status" 查任务进度/失败情况 | "unknown" 听不懂
   username          学号或手机号，没有就 null
   password          密码，没有就 null
   course_hints      课本/课程名数组，用户提几本就有几个元素，没有就 null
@@ -291,6 +291,8 @@ def parse_fallback(message: str) -> dict:
         action = "stop"
     elif re.search(r"有(?:哪些|什么)账号|账号列表|列出账号", text):
         action = "list"
+    elif re.search(r"进度|状态|跑完|完成了?没|哪些在跑|在跑|失败|怎么样了|跑到哪", text):
+        action = "status"
     elif username and password:
         action = "add_and_run" if (mode or course_hints) else "add_only"
     elif username:
@@ -324,7 +326,7 @@ def _normalize(plan: dict) -> dict:
             return None
 
     action = str(plan.get("action") or "unknown").strip()
-    if action not in ("add_and_run", "add_only", "run", "stop", "list", "unknown"):
+    if action not in ("add_and_run", "add_only", "run", "stop", "list", "status", "unknown"):
         action = "unknown"
 
     mode = plan.get("mode")

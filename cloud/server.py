@@ -24,6 +24,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -514,6 +515,41 @@ class ChatBody(BaseModel):
 CHAT_MEMORY: Dict[str, dict] = {}
 
 
+def _memory_path():
+    try:
+        return STORE.path.parent / "chat_memory.json"
+    except Exception:
+        return None
+
+
+def _load_memory() -> None:
+    p = _memory_path()
+    if not p or not p.exists():
+        return
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            CHAT_MEMORY.update({k: v for k, v in data.items() if isinstance(v, dict)})
+    except Exception:
+        pass
+
+
+def _save_memory() -> None:
+    p = _memory_path()
+    if not p:
+        return
+    try:
+        # 只留最近 200 个会话，别无限涨
+        if len(CHAT_MEMORY) > 200:
+            for k in list(CHAT_MEMORY)[: len(CHAT_MEMORY) - 200]:
+                CHAT_MEMORY.pop(k, None)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(CHAT_MEMORY, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(p)
+    except Exception:
+        pass
+
+
 def _mem(session_id: Optional[str]) -> dict:
     return CHAT_MEMORY.setdefault(session_id or "default", {})
 
@@ -567,9 +603,13 @@ def _merge_with_memory(plan: dict, mem: dict, message: str = "") -> dict:
 
 
 def _remember(mem: dict, **kw) -> None:
+    changed = False
     for k, v in kw.items():
         if v is not None and v != [] and v != "":
             mem[k] = v
+            changed = True
+    if changed:
+        _save_memory()
 
 HELP_TEXT = (
     "没太听懂。可以这样说：\n"
@@ -609,6 +649,38 @@ def chat(body: ChatBody):
             return _chat_reply("现在一个账号都没有。", plan, engine)
         lines = [f"{a['username']}（{a['created_at'][:10] or '日期未知'} 添加）" for a in accs]
         return _chat_reply(f"共 {len(accs)} 个账号：\n" + "\n".join(lines), plan, engine)
+
+    # ---- 查进度 ----
+    if action == "status":
+        accs = STORE.public_list()
+        running, done, failed, idle = [], [], [], 0
+        for a in accs:
+            u = a["username"]
+            tk = TASKS.get(u)
+            st = tk.status if tk else "idle"
+            if st in ("running", "stopping"):
+                logs = tk.snapshot(0)["log_total"] if tk else 0
+                running.append(f"· {u} 运行中（日志 {logs} 条）")
+            elif st == "done":
+                r = tk.result or {}
+                done.append(f"· {u} 已完成（成功 {r.get('way1_succeed', 0)} / 失败 {r.get('way1_failed', 0)}）")
+            elif st == "error":
+                failed.append(f"· {u} 出错：{(tk.error or '未知')[:50]}")
+            elif st == "stopped":
+                done.append(f"· {u} 已停止")
+            else:
+                idle += 1
+
+        head = (f"共 {len(accs)} 个账号：运行中 {len(running)}、已完成 {len(done)}、"
+                f"出错 {len(failed)}、空闲 {idle}")
+        parts = [head]
+        if running:
+            parts.append("运行中：\n" + "\n".join(running[:10]) + ("\n…" if len(running) > 10 else ""))
+        if failed:
+            parts.append("出错：\n" + "\n".join(failed[:10]))
+        if not running and not failed:
+            parts.append("现在没有在跑的任务。")
+        return _chat_reply("\n\n".join(parts), plan, engine)
 
     # ---- 停止 ----
     if action == "stop":
@@ -794,6 +866,7 @@ def chat(body: ChatBody):
 # --------------------------------------------------------------------------- #
 
 def main() -> None:
+    _load_memory()
     import uvicorn
 
     host = os.environ.get("AUTOWL_HOST", "127.0.0.1")
