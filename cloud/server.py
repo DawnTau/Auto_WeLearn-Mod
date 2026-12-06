@@ -747,14 +747,23 @@ def chat(body: ChatBody):
     # 逐本匹配 + 拉章节；能用的放进 plans，其余记到 unmatched
     plans: List[dict] = []
     unmatched: List[str] = []
+    ambiguous: Dict[str, dict] = {}
     for hint in hints:
-        course = assistant.match_course(courses, hint)
-        if not course:
+        ranked = assistant.rank_courses(courses, hint)
+        if not ranked or ranked[0][1] < 0.4:
             unmatched.append(hint)
             continue
 
+        course = ranked[0][0]
         cid = str(course.get("cid"))
         cname = course.get("name") or cid
+
+        # 前两名分数接近 = 有歧义，跑完要告诉用户选了哪本、还能选哪些
+        if len(ranked) > 1 and ranked[1][1] >= 0.4 and (ranked[0][1] - ranked[1][1]) < 0.08:
+            ambiguous[hint] = {
+                "chosen": cname,
+                "options": [c.get("name") for c, sc in ranked[:4] if sc >= 0.4],
+            }
 
         ok, info, msg = client.get_course_info(cid)
         if not ok:
@@ -840,6 +849,13 @@ def chat(body: ChatBody):
             "、".join(f"《{p['name']}》{len(p['chapters'])} 节" for p in plans)
         )
         _launch_task(username, client, "homework", plans, accuracy=accuracy)
+
+    if ambiguous:
+        lines = []
+        for hint, info in ambiguous.items():
+            opts = "、".join(f"《{n}》" for n in info["options"])
+            lines.append(f"「{hint}」匹配到多本，这次用了《{info['chosen']}》；要换就说全名：{opts}")
+        notes.append("\n".join(lines))
 
     if unmatched:
         notes.append("未匹配：" + "、".join(unmatched))

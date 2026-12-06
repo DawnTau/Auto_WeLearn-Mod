@@ -403,18 +403,15 @@ def _norm_name(s: str) -> str:
     return re.sub(r"[\s（）()《》【】\[\]·、,，。.\-_/|:：;；\"'“”‘’]", "", s).lower()
 
 
-def match_course(courses: List[dict], hint: Optional[str]) -> Optional[dict]:
-    """按名字模糊匹配课程。匹配不到返回 None，让上层去问用户。"""
-    if not courses:
-        return None
-    if not hint:
-        return courses[0] if len(courses) == 1 else None
-
+def rank_courses(courses: List[dict], hint: Optional[str]) -> List[tuple]:
+    """按相似度给课程排序，返回 [(course, score), ...]。"""
+    if not courses or not hint:
+        return []
     h = _norm_name(hint)
     if not h:
-        return None
+        return []
 
-    best, best_score = None, 0.0
+    scored = []
     for c in courses:
         name = c.get("name") or c.get("cname") or c.get("title") or ""
         n = _norm_name(name)
@@ -423,13 +420,28 @@ def match_course(courses: List[dict], hint: Optional[str]) -> Optional[dict]:
         score = difflib.SequenceMatcher(None, h, n).ratio()
         if h in n or n in h:      # 包含关系更可信
             score += 0.35
-        # 命中数字（第3册 / 3）再加一点
         if re.search(r"\d", h) and re.search(r"\d", n):
             if set(re.findall(r"\d", h)) & set(re.findall(r"\d", n)):
                 score += 0.1
-        if score > best_score:
-            best, best_score = c, score
+            # 数字落在名字末尾（「…教程2」「…册3」）比「第2版」里的数字更可信
+            if h[-1].isdigit() and n.endswith(h[-1]):
+                score += 0.25
+        scored.append((c, score))
 
+    scored.sort(key=lambda x: x[1], reverse=True)
+    return scored
+
+
+def match_course(courses: List[dict], hint: Optional[str]) -> Optional[dict]:
+    """按名字模糊匹配课程。匹配不到返回 None，让上层去问用户。"""
+    if not courses:
+        return None
+    if not hint:
+        return courses[0] if len(courses) == 1 else None
+    ranked = rank_courses(courses, hint)
+    if not ranked:
+        return None
+    best, best_score = ranked[0]
     return best if best_score >= 0.4 else None
 
 
